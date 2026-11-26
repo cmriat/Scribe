@@ -2,6 +2,19 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [0.3.1] - 2026-11-26
+
+### Fixed
+
+- **BOS 打开数据集"卡死"**：`scripts/run_bos.sh` 把 BOS endpoint 域名加入 `NO_PROXY`，BOS 请求不再经过 `http(s)_proxy`。实测同一数据集读 GOP blob 从 0.15 MB/s 提升到 46 MB/s，单请求延迟从 1.3–2.2s 降到 0.035s。
+- **深链接失效**：landing 模式下直接访问 `/bos/<name>/episode_N`（书签 / 重启后）会按需发现并注册数据集，找不到返回 404，不再落到 HuggingFace Hub 查询。
+
+### Changed
+
+- BOS 凭据改为只保存在本地 `.secrets/bos_credentials.env`（gitignored、`chmod 600`），`run_bos.sh` 启动时自动加载；脚本内不再出现 AK/SK。
+- `pixi run serve` 指向 `scripts/run_bos.sh`。
+- `.gitignore` 忽略 `pipeline/` 下的外部模型仓库与权重，仅放行顶层 `.py` 脚本。
+
 ## [0.3.0] - 2026-06-14
 
 ### Summary

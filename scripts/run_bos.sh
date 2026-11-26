@@ -8,24 +8,45 @@ set -euo pipefail
 # =====================================================================
 BOS_PREFIX="${BOS_PREFIX:-bos://srgdata/robot/lance_qz_training_data/}"
 
+# ---- 路径（加载凭据文件需要，提前定义）----
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+PROJECT_ROOT="${SCRIPT_DIR}/.."
 
 # ---- BOS / S3 凭据 ----
 # Lance 的 object_store 把 bos:// 当 s3:// 直读，凭据走标准 AWS_* 变量。
-# !!! 不要把真实 AK/SK 写进本文件并提交到 git !!!
-# 运行前在你自己的 shell 里 export，例如：
-#   export AWS_ENDPOINT_URL=https://s3.bj.bcebos.com
-#   export AWS_ACCESS_KEY_ID=你的AK
-#   export AWS_SECRET_ACCESS_KEY=你的SK
-#   export AWS_DEFAULT_REGION=bj
+# 真实 AK/SK 只保存在本地凭据文件 ${PROJECT_ROOT}/.secrets/bos_credentials.env：
+#   - 文件内容只有两行：export AWS_ACCESS_KEY_ID=... / export AWS_SECRET_ACCESS_KEY=...
+#   - 该文件已加入 .gitignore 且 chmod 600，禁止提交；AI 助手不得读取/打印其内容。
+#   - 需要换位置时，用环境变量 SCRIBE_BOS_ENV_FILE 指定另一个路径。
+# 文件不存在时，沿用原先在 shell 里 export AWS_* 的方式。
+BOS_ENV_FILE="${SCRIBE_BOS_ENV_FILE:-${PROJECT_ROOT}/.secrets/bos_credentials.env}"
+if [[ -f "${BOS_ENV_FILE}" ]]; then
+  # set -a：即使文件里没写 export，变量也会传递给子进程
+  set -a
+  # shellcheck source=/dev/null
+  source "${BOS_ENV_FILE}"
+  set +a
+else
+  echo "[run_bos.sh] 提示: 未找到凭据文件 ${BOS_ENV_FILE}，将沿用当前 shell 的 AWS_* 环境变量。" >&2
+fi
+# endpoint / region 非敏感，只在缺省时给默认值
+export AWS_ENDPOINT_URL="${AWS_ENDPOINT_URL:-https://s3.bj.bcebos.com}"
+export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-bj}"
+
+# ---- BOS 直连，不走 http(s)_proxy ----
+# BOS 在内网可直连（~35ms/请求）；经本机代理每个请求要 1-2s，Lance 读 GOP blob
+# 是大量小请求，会慢几十倍，表现为点进数据集后"卡死"。
+BOS_HOST="${AWS_ENDPOINT_URL#*://}"
+BOS_HOST="${BOS_HOST%%[:/]*}"
+export NO_PROXY="${NO_PROXY:+${NO_PROXY},}${BOS_HOST}"
+export no_proxy="${no_proxy:+${no_proxy},}${BOS_HOST}"
 
 # ---- 其余一般不用改 ----
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
-PROJECT_ROOT="${SCRIPT_DIR}/.."
 OUTPUT_DIR="${PROJECT_ROOT}/.visualizer_runtime"
 HF_HOME="${PROJECT_ROOT}/.hf_cache"
 HF_DATASETS_CACHE="${HF_HOME}/datasets"
 
-PORT="${PORT:-9006}"
+PORT="${PORT:-9016}"
 HOST="${HOST:-0.0.0.0}"
 ARM3D="${ARM3D:-false}"                 # true=显示 3D 机械臂面板
 AUTOSAVE_INTERVAL_S="${AUTOSAVE_INTERVAL_S:-60}"  # 标注后台回写 BOS 的间隔(秒)
@@ -42,8 +63,9 @@ export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 cd "${PROJECT_ROOT}"
 
-if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" ]]; then
-  echo "[run_bos.sh] 警告: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 为空，请先在 shell 里 export 凭据再运行。" >&2
+if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+  echo "[run_bos.sh] 警告: 未读到 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY。" >&2
+  echo "            请把 BOS AK/SK 写入 ${BOS_ENV_FILE}（仅两行），或先在自己的 shell 里 export。" >&2
 fi
 
 # 优先用 pixi env 里的 python

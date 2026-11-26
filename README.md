@@ -107,15 +107,20 @@ ARM3D=false pixi run serve   # 关闭 3D 面板
 无需把数据集下载到本地，给一个对象存储前缀即可在登录页浏览其下所有 Lance 数据集。
 
 ```bash
-# 1. 在 shell 里 export BOS 凭据（不要写进脚本提交到 git）
-export AWS_ENDPOINT_URL=https://s3.bj.bcebos.com
+# 1. 一次性：把 AK/SK 写入本地凭据文件（该文件已 gitignore、chmod 600；AI 助手不得读取）
+mkdir -p .secrets && chmod 700 .secrets
+cat > .secrets/bos_credentials.env <<'EOF'
 export AWS_ACCESS_KEY_ID=你的AK
 export AWS_SECRET_ACCESS_KEY=你的SK
-export AWS_DEFAULT_REGION=bj
+EOF
+chmod 600 .secrets/bos_credentials.env
 
-# 2. 启动 landing 模式（只需改脚本顶部 BOS_PREFIX 一行）
+# 2. 启动 landing 模式（脚本会自动 source 上面的文件；只需改脚本顶部 BOS_PREFIX 一行）
 bash scripts/run_bos.sh
 ```
+
+> `AWS_ENDPOINT_URL` / `AWS_DEFAULT_REGION` 已内置非敏感默认值，需要时可在 shell 里 `export` 覆盖；
+> 凭据文件位置也可用 `SCRIBE_BOS_ENV_FILE` 指定。
 
 等价模块入口：
 

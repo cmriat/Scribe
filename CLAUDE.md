@@ -2,9 +2,14 @@
 
 本文件用于帮助 AI 助手快速理解 Scribe 的结构、运行方式与当前开发状态。
 
-最后更新：2026-06-14
+> **⚠️ 凭据红线（AI 必读）**：BOS / S3 的 AK/SK 只保存在本地文件
+> `.secrets/bos_credentials.env`（已 gitignore、`chmod 600`，`scripts/run_bos.sh` 启动时自动
+> `source`）。**AI 助手不得读取、打印、复制或引用 `.secrets/` 下的任何内容**；代码、文档和
+> 对话中只允许使用 `<your-ak>`、`<your-sk>` 占位符。
 
-当前版本：v0.3.0
+最后更新：2026-11-26
+
+当前版本：v0.3.1
 
 v0.3.0 主线：**BOS / S3 在线可视化（landing 模式）**。给一个对象存储前缀（`--bos-prefix`），Scribe 列出其下所有 Lance 数据集形成登录页，点击后按需打开；机械臂列和相机 GOP blob 通过 Lance object_store 直接从 BOS 流式读取，标注 sidecar 打开时拉到本地、编辑落本地、再自动回写 BOS。新增 `bos_discovery.py` / `dataset_registry.py` / `bos_sync.py` / `templates/landing.html` 与 `scripts/run_bos.sh`。详见 §5.3。单用户 MVP，无多用户冲突检测。
 
@@ -45,11 +50,18 @@ scripts/download_vendor.sh   # 首次或 vendor 缺失时执行一次
 scripts/run.sh               # 本地单数据集（--root）
 ```
 
-BOS / S3 在线浏览（先在 shell 里 export AWS_* 凭据，再运行；详见 §5.3）：
+BOS / S3 在线浏览（凭据一次性写入本地文件，脚本启动时自动加载；详见 §5.3）：
 
 ```bash
-export AWS_ENDPOINT_URL=https://s3.bj.bcebos.com
-export AWS_ACCESS_KEY_ID=...  AWS_SECRET_ACCESS_KEY=...  AWS_DEFAULT_REGION=bj
+# 一次性：把 AK/SK 写入本地凭据文件（该文件已 gitignore，AI 助手不得读取）
+mkdir -p .secrets && chmod 700 .secrets
+cat > .secrets/bos_credentials.env <<'EOF'
+export AWS_ACCESS_KEY_ID=<your-ak>
+export AWS_SECRET_ACCESS_KEY=<your-sk>
+EOF
+chmod 600 .secrets/bos_credentials.env
+
+# 之后每次启动（endpoint/region 已有非敏感默认值）：
 bash scripts/run_bos.sh      # 只改脚本顶部 BOS_PREFIX 一行
 ```
 
@@ -173,7 +185,7 @@ scripts/run.sh (本地)  |  scripts/run_bos.sh (BOS)
 ### 脚本（`scripts/`）
 
 - **`scripts/run.sh`** — 本地单数据集启动脚本（`--root`；runtime 目录、HF 缓存、ARM3D 开关）
-- **`scripts/run_bos.sh`** — BOS / S3 landing 模式启动脚本（`--bos-prefix`；凭据走 `AWS_*` 环境变量，不硬编码）
+- **`scripts/run_bos.sh`** — BOS / S3 landing 模式启动脚本（`--bos-prefix`；启动时自动 `source` 本地凭据文件 `.secrets/bos_credentials.env`，不硬编码 AK/SK）
 - **`scripts/download_vendor.sh`** — 下载前端依赖到 `scribe/vendor/`
 - **`scripts/install_pylance.sh`** — 从 `fecet/lance` 固定 commit 编译安装带 `Blob` / `blob_array` 支持的 pylance；源码 clone 到本地 `.lance-src/`
 
@@ -300,7 +312,7 @@ pixi run check
 
 - 单用户 MVP，无多用户并发冲突保护。
 - 远程模式首次打开 episode 仍需从 BOS 拉 GOP blob 并 materialize，首帧延迟比本地高。
-- 凭据走 `AWS_*` 环境变量；**禁止把 AK/SK 硬编码进 `scripts/run_bos.sh` 并提交**。
+- 凭据只放本地 `.secrets/bos_credentials.env`（已 gitignore、`chmod 600`；脚本启动时自动 `source`，可用 `SCRIBE_BOS_ENV_FILE` 覆盖路径）；**禁止把 AK/SK 硬编码进 `scripts/run_bos.sh` 或提交，AI 助手不得读取该文件**。
 - Lance 标注链路整体仍待专项验证（沿用 §5.2 v0.2.0 边界）。
 
 ## 6) 标注系统数据架构
@@ -386,7 +398,7 @@ python -m scribe.export \
 - 缓存默认 16 个 episode，大维度数据集需关注内存
 - 标注文件写入用线程锁保护，仅限单进程安全
 - BOS landing 为单用户 MVP：`bos_sync._check_remote_changed_since` 恒 False，多人同时标注同一数据集会互相覆盖
-- BOS 凭据走 `AWS_*` 环境变量，切勿把 AK/SK 硬编码进 `scripts/run_bos.sh` 提交
+- BOS 凭据只放本地 `.secrets/bos_credentials.env`（gitignored，AI 不得读取），切勿把 AK/SK 硬编码进 `scripts/run_bos.sh` 提交
 
 ## 10) 恢复开发状态检查清单
 

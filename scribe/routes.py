@@ -360,6 +360,41 @@ def run_server(
             return None
         return Path(candidate).resolve()
 
+    def _discover_and_register():
+        """List the BOS prefix and register every dataset found. Returns
+        ``(discovered, registered)`` — same order, ``registered`` carries the
+        (possibly disambiguated) slugs actually written into the registry."""
+        discovered = list_bos_datasets_cached(bos_prefix)
+        remote_entries = [
+            _RemoteEntry(
+                ns="bos",
+                name=derive_slug(entry.name),
+                uri=entry.uri,
+                form=entry.form,
+                episode_count=entry.episode_count,
+            )
+            for entry in discovered
+        ]
+        # register_remote_batch may rename entries to break slug collisions.
+        return discovered, registry.register_remote_batch(remote_entries)
+
+    @app.before_request
+    def _ensure_remote_registered():
+        """Landing mode: make deep links work without visiting ``/`` first.
+
+        Remote datasets are only registered when the landing page renders, so
+        a bookmarked episode URL after a restart would miss the registry and
+        fall through to the HF Hub lookup. Register on demand instead, and 404
+        if the prefix really doesn't contain the dataset.
+        """
+        view_args = request.view_args or {}
+        ns, name = view_args.get("dataset_namespace"), view_args.get("dataset_name")
+        if not landing_mode or ns is None or name is None or registry.has(ns, name):
+            return
+        _discover_and_register()
+        if not registry.has(ns, name):
+            abort(404)
+
     @app.route("/local_videos/<string:dataset_namespace>/<string:dataset_name>/<path:video_rel_path>")
     def local_video_file(dataset_namespace: str, dataset_name: str, video_rel_path: str):
         video_root = _dataset_video_root(dataset_namespace, dataset_name)
@@ -372,7 +407,7 @@ def run_server(
         # 1. Landing mode (BOS prefix configured): show dataset list.
         if landing_mode:
             try:
-                discovered = list_bos_datasets_cached(bos_prefix)
+                discovered, registered = _discover_and_register()
             except Exception as exc:  # network errors render as the page itself
                 logging.exception("BOS discovery failed for %s", bos_prefix)
                 return render_template(
@@ -384,21 +419,9 @@ def run_server(
                     cache_ttl_s=cache_ttl_s,
                     vendor_assets=vendor_assets,
                 )
-            remote_entries = [
-                _RemoteEntry(
-                    ns="bos",
-                    name=derive_slug(entry.name),
-                    uri=entry.uri,
-                    form=entry.form,
-                    episode_count=entry.episode_count,
-                )
-                for entry in discovered
-            ]
-            # register_remote_batch may rename entries to break slug
-            # collisions; use the returned values so view rows + registry
-            # both point at the same `(ns, name)`.
-            registered = registry.register_remote_batch(remote_entries)
-            # Build the view rows (annotate with display name + open URL).
+            # Build the view rows (annotate with display name + open URL). Use
+            # the registered values so view rows + registry both point at the
+            # same `(ns, name)`.
             view_rows = []
             for entry, remote in zip(discovered, registered, strict=True):
                 view_rows.append(
