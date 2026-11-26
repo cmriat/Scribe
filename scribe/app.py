@@ -539,6 +539,13 @@ def main():
                 else:
                     logging.info("Lance full-dataset video pre-materialization disabled (LANCE_PREENCODE_ALL=false)")
             else:
+                # LeRobotDataset silently falls back to downloading from the HF Hub
+                # when local metadata is missing; fail fast with a clear message.
+                if not (root / "meta" / "info.json").is_file():
+                    raise SystemExit(
+                        f"--root {root}: not a dataset. Expected a `.lance` directory, a directory of "
+                        "`episode_*.lance`, or a LeRobot v2.1 directory (with meta/info.json)."
+                    )
                 dataset = LeRobotDataset(repo_id, root=root, tolerance_s=args.tolerance_s)
             ns, name = split_repo_id(dataset.repo_id)
             registry.pin(

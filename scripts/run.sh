@@ -8,8 +8,15 @@ HF_HOME="${PROJECT_ROOT}/.hf_cache"
 HF_DATASETS_CACHE="${HF_HOME}/datasets"
 
 # ---- 可改参数 ----
-DATASET_ROOT="${DATASET_ROOT:-/home/jovyan/code/lance_data_collections/hil_dataset/20260507_qz3_hil_30HZ.lance}"
-REPO_ID="${REPO_ID:-local/qz2-fold-bigshirt}"
+# 必填：LeRobot v2.1 目录、单个 .lance，或包含 episode_*.lance 的目录。
+#   DATASET_ROOT=/path/to/dataset bash scripts/run.sh
+DATASET_ROOT="${DATASET_ROOT:-}"
+if [[ -z "${DATASET_ROOT}" ]]; then
+  echo "[run.sh] 请指定数据集: DATASET_ROOT=/path/to/dataset bash scripts/run.sh" >&2
+  exit 1
+fi
+# 页面上显示的数据集名，默认取目录名
+REPO_ID="${REPO_ID:-local}"
 PORT="${PORT:-9006}"
 HOST="${HOST:-0.0.0.0}"
 # ARM3D=true  -> 显示 3D 机械臂
