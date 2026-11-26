@@ -27,9 +27,11 @@ docs/
 .pixi/
 
 # pipeline/：内嵌的外部模型仓库 + 大权重/中间产物(Video-Depth-Anything、vggt-omega、work_* 等)
-# 忽略 pipeline 下所有子目录与文件，仅放行我们自己写的顶层 .py 脚本。
+# 忽略 pipeline 下所有子目录与文件，仅放行我们自己写的顶层 .py 脚本与方案文档(.md/.html)。
 /pipeline/*
 !/pipeline/*.py
+!/pipeline/*.md
+!/pipeline/*.html
 
 tmp_data/
 airbot_lerobot/

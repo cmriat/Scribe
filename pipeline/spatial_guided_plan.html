@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Spatial-Guided Action Glyph 计划</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2330; --line:#2b3340;
+    --ink:#e6edf3; --mut:#9aa7b4; --dim:#6b7785;
+    --acc:#58a6ff; --acc2:#7ee787; --warn:#f0883e; --bad:#ff7b72;
+    --gap:#d2a8ff; --chip:#21262d;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.7;font-size:15px}
+  a{color:var(--acc);text-decoration:none}
+  code{background:var(--chip);padding:1px 6px;border-radius:5px;font-size:.86em;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#cdd9e5}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 22px}
+  /* nav */
+  nav{position:sticky;top:0;z-index:50;background:rgba(13,17,23,.86);backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line)}
+  nav .wrap{display:flex;gap:6px;flex-wrap:wrap;align-items:center;height:auto;padding:9px 22px}
+  nav b{color:var(--ink);margin-right:auto;font-size:14px}
+  nav a{color:var(--mut);font-size:12.5px;padding:4px 9px;border-radius:6px}
+  nav a:hover{background:var(--chip);color:var(--ink)}
+  /* hero */
+  header{padding:54px 0 30px;border-bottom:1px solid var(--line);
+    background:radial-gradient(1100px 380px at 70% -10%,rgba(88,166,255,.10),transparent 60%)}
+  .tag{display:inline-block;font-size:12px;color:var(--acc2);border:1px solid #214a2e;
+    background:#10261a;border-radius:20px;padding:2px 12px;margin-bottom:14px}
+  h1{font-size:30px;margin:0 0 14px;letter-spacing:.3px}
+  .lead{font-size:16px;color:var(--mut);max-width:880px}
+  .lead b{color:var(--ink)}
+  .meta{margin-top:18px;font-size:12.5px;color:var(--dim)}
+  /* sections */
+  section{padding:40px 0;border-bottom:1px solid var(--line)}
+  h2{font-size:21px;margin:0 0 6px;display:flex;align-items:center;gap:10px}
+  h2 .n{font-size:13px;color:var(--bg);background:var(--acc);border-radius:6px;
+    width:24px;height:24px;display:inline-grid;place-items:center;font-weight:700}
+  .sub{color:var(--dim);font-size:13px;margin:0 0 20px}
+  h3{font-size:15px;margin:22px 0 8px;color:var(--ink)}
+  p{margin:8px 0}
+  .mut{color:var(--mut)}
+  /* pipeline */
+  .flow{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap;margin:18px 0}
+  .node{flex:1;min-width:150px;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:12px 14px}
+  .node .t{font-size:13.5px;font-weight:600;color:var(--ink);margin-bottom:3px}
+  .node .d{font-size:12px;color:var(--mut)}
+  .node.src{border-color:#2b4a6b}
+  .node.out{border-color:#214a2e}
+  .arrow{align-self:center;color:var(--dim);font-size:20px;padding:0 2px}
+  /* cards grid */
+  .grid{display:grid;gap:14px;margin:16px 0}
+  .g2{grid-template-columns:1fr 1fr}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  @media(max-width:820px){.g2,.g3{grid-template-columns:1fr}.flow{flex-direction:column}.arrow{transform:rotate(90deg)}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .card h4{margin:0 0 8px;font-size:15px}
+  .card.r1{border-top:3px solid var(--mut)}
+  .card.r2{border-top:3px solid var(--acc2)}
+  .card.r3{border-top:3px solid var(--gap)}
+  .pill{display:inline-block;font-size:11px;padding:1px 8px;border-radius:20px;margin:0 4px 4px 0}
+  .pill.rec{background:#10261a;color:var(--acc2);border:1px solid #214a2e}
+  .pill.mvp{background:#1a2330;color:var(--acc);border:1px solid #1f3a5c}
+  /* callout */
+  .call{border-left:3px solid var(--warn);background:#1d1810;border-radius:0 10px 10px 0;
+    padding:12px 16px;margin:16px 0;font-size:14px}
+  .call.bad{border-color:var(--bad);background:#1f1413}
+  .call.ok{border-color:var(--acc2);background:#10211a}
+  .call b{color:var(--ink)}
+  /* tables */
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--ink);font-weight:600}
+  td{color:var(--mut)}
+  td b,td strong{color:var(--ink)}
+  tr:nth-child(even) td{background:#12161d}
+  .d2{color:var(--acc)} .d3{color:var(--acc2)}
+  /* quadrant */
+  .quad{position:relative;height:430px;margin:22px 0 8px;border:1px solid var(--line);
+    border-radius:12px;background:
+      linear-gradient(90deg,#12161d, #161b22);overflow:hidden}
+  .quad .axis{position:absolute;background:var(--line)}
+  .quad .ax-v{left:50%;top:0;bottom:0;width:1px}
+  .quad .ax-h{top:50%;left:0;right:0;height:1px}
+  .quad .lbl{position:absolute;font-size:11.5px;color:var(--dim);padding:3px 6px}
+  .quad .qn{position:absolute;font-size:11px;color:var(--dim);opacity:.75}
+  .dot{position:absolute;transform:translate(-50%,-50%);font-size:11.5px;color:var(--ink);
+    background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:3px 8px;white-space:nowrap}
+  .dot.d3d{border-color:#2e5a36;color:#a9e8b4}
+  .dot.gapd{border-color:var(--gap);background:#241a33;color:#e0ccff;box-shadow:0 0 0 3px rgba(210,168,255,.12)}
+  /* svg illustration */
+  .illu{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px}
+  /* lists */
+  ul{margin:8px 0;padding-left:20px}li{margin:5px 0;color:var(--mut)}
+  li b,li strong{color:var(--ink)}
+  .foot{padding:30px 0 60px;color:var(--dim);font-size:12.5px}
+  .kbd{font-size:11px;color:var(--dim)}
+  .hl{color:var(--gap);font-weight:600}
+</style>
+</head>
+<body>
+
+<nav><div class="wrap">
+  <b>🧭 Spatial-Guided Action Glyph</b>
+  <a href="#s1">现状</a><a href="#s2">问题</a><a href="#s3">约束</a>
+  <a href="#s4">文献</a><a href="#s5">路线</a><a href="#s55">复现计划</a><a href="#s56" style="color:var(--gap)">VGGT实测</a><a href="#s6">风险</a><a href="#s7">下一步</a>
+</div></nav>
+
+<header><div class="wrap">
+  <span class="tag">dev/spatial ｜ 计划与调研 ｜ 尚未实现</span>
+  <h1>用外带模型给 Lance 数据补空间信息，做 3D 感知的视觉引导</h1>
+  <p class="lead">同事的 <b>action glyph</b> 是夹爪事件锚定的 <b>2D 图像平面</b>轨迹引导；抓取的<b>前后(朝/离相机)运动在 2D 里退化</b>。我们只有 <b>RGB、无外参/标定、无 EE 位姿</b>，因此目标是<b>相对/序数 3D</b>(前后排序+接近方向)，而非度量 3D。正确做法不是逐帧 vanilla DepthAnything，而是<b>时序一致的跟踪+深度把已有轨迹抬成 3D</b> + 桌面平面伪尺度锚定。文献里"<span class="hl">夹爪事件锚定 + 深度感知 glyph + 可变形衣物</span>"是一个空白。</p>
+  <div class="meta">2026-06-16 ｜ 配套文档 <code>spatial_guided_plan.md</code> ｜ 文献已核实出处(两轮联网检索 + Codex)</div>
+</div></header>
+
+<!-- 1 -->
+<section id="s1"><div class="wrap">
+  <h2><span class="n">1</span>同事现有流水线（action glyph v1）</h2>
+  <p class="sub">SAM3.1 跟踪 + 夹爪开合事件 → 每事件一条 2D 像素轨迹 glyph → 叠加到 RGB</p>
+
+  <div class="flow">
+    <div class="node src"><div class="t">SAM3.1 跟踪</div><div class="d">cam_env 视频里分割/跟踪接触点</div></div>
+    <div class="arrow">＋</div>
+    <div class="node src"><div class="t">夹爪开合事件</div><div class="d">robot gripper state → 关键时刻 + contact 帧</div></div>
+    <div class="arrow">＋</div>
+    <div class="node src"><div class="t">cam_env RGB</div><div class="d">中相机 MP4</div></div>
+  </div>
+  <div class="flow">
+    <div class="node"><div class="t">① 事件切分</div><div class="d">open/close 锚定，每事件带 contact_frame_index</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">② 2D 轨迹 glyph</div><div class="d">start_xy + raw_trajectory_points = 一串 [x,y] 像素</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">③ 逐帧预告标签</div><div class="d">phase=preview，time_to_target 倒计时，trainable/quality</div></div>
+    <div class="arrow">→</div>
+    <div class="node out"><div class="t">④ 产物</div><div class="d">overlay.mp4 · labels.jsonl · event_index.json · summary.json</div></div>
+  </div>
+
+  <div class="call ok"><b>本质</b>：把"接下来夹爪要去哪、闭合在哪"作为<b>未来动作的 2D 视觉预告(visual trace prompt)</b>，以夹爪开合为语义骨架，既可作训练信号也供人审。</div>
+</div></section>
+
+<!-- 2 -->
+<section id="s2"><div class="wrap">
+  <h2><span class="n">2</span>核心问题：2D 退化</h2>
+  <p class="sub">抓取/折叠 = approach → close → lift → place → release，其中沿光轴(深度)的运动在图像平面互相退化</p>
+
+  <div class="grid g2">
+    <div class="illu">
+      <svg viewBox="0 0 460 220" width="100%" height="220">
+        <text x="16" y="22" fill="#9aa7b4" font-size="12">真实 3D：夹爪朝衣物"下压/前伸"</text>
+        <!-- table -->
+        <path d="M40 170 L300 170 L360 120 L100 120 Z" fill="#1c2330" stroke="#2b3340"/>
+        <!-- 3d arrow into scene -->
+        <defs><marker id="ah" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto">
+          <path d="M0,0 L6,3 L0,6 Z" fill="#7ee787"/></marker></defs>
+        <line x1="90" y1="165" x2="230" y2="128" stroke="#7ee787" stroke-width="3" marker-end="url(#ah)"/>
+        <circle cx="90" cy="165" r="5" fill="#58a6ff"/>
+        <text x="60" y="200" fill="#7ee787" font-size="11">前后(深度)分量大 ✔</text>
+      </svg>
+    </div>
+    <div class="illu">
+      <svg viewBox="0 0 460 220" width="100%" height="220">
+        <text x="16" y="22" fill="#9aa7b4" font-size="12">2D glyph 投影：几乎一个点 / 一小段</text>
+        <rect x="40" y="40" width="380" height="150" fill="#12161d" stroke="#2b3340"/>
+        <defs><marker id="ah2" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto">
+          <path d="M0,0 L6,3 L0,6 Z" fill="#ff7b72"/></marker></defs>
+        <line x1="210" y1="120" x2="238" y2="112" stroke="#ff7b72" stroke-width="3" marker-end="url(#ah2)"/>
+        <circle cx="210" cy="120" r="5" fill="#58a6ff"/>
+        <text x="150" y="170" fill="#ff7b72" font-size="11">"下压" 与 "微移" 难分 ✘</text>
+      </svg>
+    </div>
+  </div>
+  <div class="call bad"><b>退化</b>：向左滑 vs 向下压向衣物，在 2D 像素轨迹里可能长得一样；<b>朝/离相机的前后运动全丢</b>。这正是要用外带模型补空间信息的地方。</div>
+</div></section>
+
+<!-- 3 -->
+<section id="s3"><div class="wrap">
+  <h2><span class="n">3</span>硬约束与诚实边界</h2>
+  <p class="sub">只有 RGB ｜ 无外参/手眼标定 ｜ 无可用 EE 位姿（已确认）</p>
+
+  <div class="grid g3">
+    <div class="card"><h4>❌ 拿不到的</h4><p class="mut">度量 3D（真实厘米）。FK 投影真实轨迹被否——没标定投不进图像。AimBot(需深度+外参+EE)那条路走不了。</p></div>
+    <div class="card r2"><h4>✅ 能拿到的</h4><p class="mut"><b>相对/序数 3D</b>：前后排序、靠近/远离方向、每集内一致的伪尺度。对"区分前后+给接近方向"的引导已够用。</p></div>
+    <div class="card"><h4>⤴ 升级位（不强求）</h4><p class="mut">若补 <b>EE 位姿</b>(state 很可能含关节角，可 FK) + <b>cam_env 一次性手眼标定</b>(env 相机大概率固定) → glyph 变度量级且可靠，质量跳台阶。</p></div>
+  </div>
+</div></section>
+
+<!-- 4 -->
+<section id="s4"><div class="wrap">
+  <h2><span class="n">4</span>文献地图（已核实出处）</h2>
+  <p class="sub">领域裂成"2D-在图像上" vs "3D-在度量空间"两半；中间——保持可读 RGB overlay 同时编码深度——几乎空白</p>
+
+  <h3>定位四象限：引导维度 × 用法</h3>
+  <div class="quad">
+    <div class="axis ax-v"></div><div class="axis ax-h"></div>
+    <div class="lbl" style="left:8px;top:6px">↑ 训练信号</div>
+    <div class="lbl" style="left:8px;bottom:6px">↓ 推理时 prompt</div>
+    <div class="lbl" style="left:14px;top:50%;transform:translateY(-50%)">2D 图像平面 ←</div>
+    <div class="lbl" style="right:14px;top:50%;transform:translateY(-50%)">→ 3D / 度量</div>
+    <!-- 左上: 2D 训练 -->
+    <div class="dot" style="left:24%;top:16%">TraceVLA(2D trace)</div>
+    <div class="dot" style="left:28%;top:30%">Magma(trace-of-mark)</div>
+    <div class="dot" style="left:22%;top:44%">RT-Trajectory(2.5D)</div>
+    <div class="dot" style="left:30%;top:58%">HAMSTER(2D 折线)</div>
+    <div class="dot" style="left:20%;top:70%">ATM · Track2Act</div>
+    <!-- 左下: 2D 推理 prompt -->
+    <div class="dot" style="left:26%;top:84%">MOKA · PIVOT · RoboPoint</div>
+    <!-- 右上/中: 3D 训练 -->
+    <div class="dot d3d" style="left:70%;top:24%">AimBot(深度→2D准星*)</div>
+    <div class="dot d3d" style="left:74%;top:40%">MolmoAct(深度token)</div>
+    <div class="dot d3d" style="left:78%;top:70%">VoxPoser · ReKep · General Flow<br>(度量，不渲染回图像)</div>
+    <!-- GAP -->
+    <div class="dot gapd" style="left:62%;top:56%">★ 唯一窄缝：免标定 RGB-only<br>(反攻 RT-Traj 依赖)</div>
+  </div>
+  <p class="kbd">* AimBot 需深度图+外参+EE 位姿，我们没有 → 既是对标也是差异点。</p>
+
+  <h3>最近的对标工作</h3>
+  <table>
+    <tr><th>工作</th><th>出处</th><th>维度</th><th>与本任务关系</th></tr>
+    <tr><td><b>TraceVLA</b></td><td>ICLR 2025</td><td class="d2">2D</td><td>最近对标：trace 画在 RGB 喂 VLA，但画<b>过去</b>轨迹、非事件锚定、非衣物</td></tr>
+    <tr><td><b>AimBot</b></td><td>CoRL 2025</td><td class="d3">深度→2D</td><td>渲染深度/几何到 RGB，但<b>需深度+外参+EE</b>，只做刚体桌面</td></tr>
+    <tr><td><b>MolmoAct</b></td><td>preprint 2025</td><td class="d3">深度token</td><td>最接近"深度感知轨迹 trace"，桌面刚体、无事件锚定</td></tr>
+    <tr><td><b>HAMSTER</b></td><td>ICLR 2025</td><td class="d2">2D</td><td>2D EE 折线作 VLM↔策略接口，我们的 glyph 正好套此架构+深度+事件</td></tr>
+    <tr><td><b>RT-Trajectory</b></td><td>ICLR 2024</td><td class="d2">2D/2.5D</td><td>"轨迹画图上 conditioning 策略"最直接先例</td></tr>
+  </table>
+
+  <div class="call bad"><b>诚实校准(RT-Trajectory 深读后)</b>：RT-Trajectory <b>已经</b>做了 open/close 圆点标记(≈事件锚定)、<b>2.5D 高度通道(67% vs 2D 50%,已证深度有用)</b>、人工画提示、towel fold 75% → "事件锚定/深度有用/折叠"<b>单拎都不新</b>；<b>HAMSTER</b> 的免标定 2D 路径预测和我们最像。<b>→ 唯一窄缝 = 反过来攻击 RT-Traj 的核心依赖:它靠外参+EE 投影自动标注,我们 RGB-only/免标定。故走复现优先(下节)。</b></div>
+</div></section>
+
+<!-- 5 -->
+<section id="s5"><div class="wrap">
+  <h2><span class="n">5</span>推荐技术路线</h2>
+  <p class="sub">RGB-only 下"更好空间信息"的关键：别用逐帧 vanilla DepthAnything，要时序一致的跟踪+深度抬升</p>
+
+  <h3>三条路线（分阶段，可共存）</h3>
+  <div class="grid g3">
+    <div class="card r1"><span class="pill mvp">先做 · MVP</span><h4>路线 1：深度增强 2D glyph</h4>
+      <p class="mut">现 pipeline 加深度，沿 glyph 采样 z，重渲染<b>深度着色轨迹 + 接近/退离箭头 + 目标环</b>。改动最小、接得上同事代码。</p>
+      <p class="kbd">风险：逐帧抖、相对尺度、接触处深度弱</p></div>
+    <div class="card r2"><span class="pill rec">核心 · 推荐</span><h4>路线 2：3D 抬升轨迹</h4>
+      <p class="mut">跟踪+视频深度+3D 抬升+桌面锚尺度，把 glyph 抬成<b>时序一致相对 3D 轨迹</b>，渲染 3D 箭头/环+侧俯视插图，标签存 (u,v,z_rel)+置信度+来源。</p>
+      <p class="kbd">风险：多模型+算力、伪度量、衣物/遮挡硬骨头</p></div>
+    <div class="card r3"><span class="pill">后续 · 消融</span><h4>路线 3：稠密空间+模型</h4>
+      <p class="mut">在 2 之上把<b>稠密 depth(+法线)当额外输入模态</b>喂 policy/VLA，跑 RGB-only vs +glyph vs +depth 的消融（接 ICRA 数据中心故事）。</p>
+      <p class="kbd">风险：工作量最大、depth 通道收益<b>须消融证明</b></p></div>
+  </div>
+
+  <h3>推荐的 RGB-only 技术栈（路线 2 落地）</h3>
+  <div class="flow">
+    <div class="node src"><div class="t">SAM/TAP glyph 点</div><div class="d">作为 query 种子</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">2D 跟踪</div><div class="d"><b>BootsTAPIR</b> / CoTracker3<br>(遮挡鲁棒；实时→Track-On)</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">视频深度</div><div class="d"><b>Video Depth Anything</b><br>(全片共享 scale+shift，时序一致)</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">2D→3D 抬升</div><div class="d"><b>SpatialTracker V2</b> / Seurat<br>(前馈，深度+位姿)</div></div>
+    <div class="arrow">→</div>
+    <div class="node out"><div class="t">尺度锚定</div><div class="d"><b>UniDepth v2</b> + RANSAC 桌面平面<br>+ 一个已知真实尺寸</div></div>
+  </div>
+  <div class="call ok"><b>输出</b>：相对-度量（一致到已知锚点）的 3D 轨迹。表示层：深度着色轨迹 / 3D 接近箭头 / 事件目标环 / 侧俯视插图（人审）/ 稠密深度通道（路线 3）。</div>
+
+  <h3>深度/3D 对策略到底有没有用？（决定要不要做路线 3）</h3>
+  <table>
+    <tr><th>证据</th><th>结论</th></tr>
+    <tr><td><b>DP3</b> (RSS 2024)</td><td>同策略换输入：<b>点云 78.3</b> ≫ RGB 40.7 ≈ depth 32.0 ≈ RGB-D 34.7 —— "depth/RGB-D 远不如点云"</td></tr>
+    <tr><td><b>OBSBench</b> (NeurIPS 2024, 125 任务)</td><td>点云常胜，但<b>无少样本优势</b>、外观变化掉到~0；起作用的是<b>显式 3D 坐标</b>而非 depth 当通道</td></tr>
+    <tr><td><b>SpatialVLA / DepthVLA</b> (2025)</td><td>精确空间/布局泛化任务深度明显有用(DepthVLA 真机 78.5 vs 65.0)；饱和处仅边际</td></tr>
+  </table>
+  <p class="mut"><b>结论</b>：深度/3D 在<b>精确、接触密集、布局泛化</b>任务且<b>以显式 3D 几何给入</b>时可靠有用；channel-stack / 外观驱动 / 反光无纹理 / 饱和基准上中性到无用 → 路线 3 必须消融。</p>
+</div></section>
+
+<!-- 5.5 -->
+<section id="s55"><div class="wrap">
+  <h2><span class="n" style="background:var(--gap)">5.5</span>复现优先计划（决策已定）</h2>
+  <p class="sub">方向拥挤 → 先复现/对标 + 落地实用工具，创新点择机而非预设</p>
+
+  <h3>三篇可复现性（已核实）</h3>
+  <table>
+    <tr><th></th><th>RT-Trajectory</th><th>TraceVLA</th><th>HAMSTER</th></tr>
+    <tr><td><b>代码/权重</b></td><td class="d3" style="color:var(--bad)">❌ 无</td><td class="d3">✅ MIT 可跑</td><td class="d2">⚠️ 仅高层</td></tr>
+    <tr><td><b>标定依赖</b></td><td>需外参+EE</td><td><b>不需要</b>(CoTracker)</td><td>训练需/高层不需</td></tr>
+    <tr><td><b>维度·事件</b></td><td>2D+2.5D·有</td><td>2D·无</td><td>2D路径·有</td></tr>
+    <tr><td><b>复用</b></td><td>机制+<b>oracle 上界</b></td><td><b>开源参照+免标定标注</b></td><td>RGB-only 分层模板</td></tr>
+  </table>
+  <div class="call ok"><b>复现起点 = 先跑 TraceVLA</b>(唯一开箱即跑) + 借它 CoTracker 免标定标注；RT-Trajectory 只复现机制 + 仿真做 oracle 对照；HAMSTER 当 RGB-only 分层参考。</div>
+
+  <h3>分阶段 P0 → P3</h3>
+  <div class="flow">
+    <div class="node"><div class="t">P0 工具跑通 ·S</div><div class="d">VDA深度+CoTracker跟踪+SAM → 同步 overlay 缓存。非遮挡 >90% 可用</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">P1 机制复现 ·M</div><div class="d">vla_foundry diffusion-policy:RGB / +2D glyph / +深度;稀疏圈点 vs 稠密曲线。pusht 闭环</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">P2 自有 benchmark ·M/L</div><div class="d">积木 L1–L4 采集+训各变体,8×H20,level 级成功率曲线</div></div>
+    <div class="arrow">→</div>
+    <div class="node out"><div class="t">P3 决策 ·S</div><div class="d">免标定逼近 oracle 或 稀疏胜稠密 → 写;否则实用工具</div></div>
+  </div>
+
+  <h3>结果预判（深度何时该赢）</h3>
+  <table>
+    <tr><th>难度</th><th>2D 圈点</th><th>+相对深度</th><th>主要失败</th></tr>
+    <tr><td>L1 平铺单块</td><td>+15~25(估)</td><td>~0–5</td><td>圈到抓偏移、接近高度</td></tr>
+    <tr><td>L2 多块分离</td><td>圈点≳稠密曲线</td><td>仅重叠 +3~8</td><td>tracker 身份互换</td></tr>
+    <tr><td class="hl">L3 堆叠/遮挡/异高</td><td>不够</td><td class="hl"><b>+8~18(关键)</b></td><td>上下块混淆、撞栈</td></tr>
+    <tr><td>L4 点到点</td><td>平面够</td><td>放置高度/栈后需</td><td>遮挡目标 RGB 不可恢复</td></tr>
+  </table>
+  <p class="kbd">总判:2D 圈点全程 > RGB-only;2D+深度 L1–L2≈2D、<b>L3 明显赢</b>、L4 看放置高度。硬件 rollout 方差可能淹没 &lt;10–15 点差异 → 要够多 rollout。</p>
+
+  <h3>创新点何处冒头（择机，按可发性 + 证伪实验）</h3>
+  <ul>
+    <li><b>① 免标定标注逼近有标定 oracle</b>(最对口 RT-Traj 软肋)。差 &gt;10 点即杀。<b>可发性 中高</b>。</li>
+    <li><b>② 单目相对深度找回大部分 2.5D 增益</b>(无标定)。VDA 找回 ≥70% oracle 增益算成立。<b>可发性 高</b>(若跨相机稳)。</li>
+    <li><b>③ 稀疏圈点/事件 ≥ 稠密曲线</b>(等数据)。稠密稳赢 &gt;5 点即杀。可发性 中。</li>
+    <li>④ cloth 事件提示→刚体迁移(样本效率+≥20%);⑤ 置信度当 loss 权重(配菜)。</li>
+  </ul>
+  <div class="call"><b>最高杠杆首建</b>：<b>overlay-cache + manifest 生成器</b>——吃 RGB+圈点,吐 提示图/相对深度/2D轨迹/SAM掩码/置信度 + vla_foundry manifest,覆盖整张消融矩阵。后续每阶段都依赖它,且能在烧 GPU 前先暴露 tracker 互换/深度闪烁/事件时序错。</div>
+  <p class="kbd">进展：✅ VDA 已拉到 <code>Scribe/pipeline/Video-Depth-Anything</code> + 自带 pixi.toml(对齐上游 pin,Small 权重);pixi install 进行中。<code>run.py --save_npz</code> 出每帧深度,<code>--metric</code> 分支点云反投影 <code>(x-cx)/fx·z</code> 可复用。</p>
+</div></section>
+
+<!-- 5.6 VGGT 实测 -->
+<section id="s56"><div class="wrap">
+  <h2><span class="n" style="background:var(--gap)">5.6</span>VGGT-Ω 实测：三目融合证伪 + 单视可用</h2>
+  <p class="sub">2026-06-22 · 想"先显式三维重建拿内外参/夹爪位姿" → 候选 VGGT-Ω（CVPR 2026 Oral，原版 VGGT 一作）</p>
+
+  <div class="call"><b>它是什么</b>：前馈大模型，N 张图 → 逐图 <b>相机内参+外参 + 稠密深度 + depth_conf + register tokens</b>。<b>无 point-map/track 头</b>（原版有，Ω 换 register）。性质：<b>up-to-scale、首相机锚原点、非度量</b>；显存省（100帧13G/500帧43G）；支持动态（Sintel 相机精度 +77%）；<b style="color:var(--bad)">FAIR Noncommercial 许可——输出禁商用</b>。</div>
+
+  <h3>实测：qz4_bigshirt_package ep0001，三帧 t=200/999/1600 三相机喂入</h3>
+  <table>
+    <tr><th>目标</th><th>结果</th><th>证据</th></tr>
+    <tr><td><b>三目融合成一片桌面点云</b></td><td class="d3" style="color:var(--bad)">❌ 证伪</td><td>融合云碎裂/发散；right_wrist 深度塌成近平面(0.13–0.41)；far-field 飙到 7–11=远端乱猜</td></tr>
+    <tr><td><b>单相机自洽深度（尤其 env）</b></td><td class="d3" style="color:var(--ok)">✅ 可用</td><td>env 单视云裁离群轴后是连贯桌面+布料+夹爪 3D 结构，带内参</td></tr>
+    <tr><td>内外参 + 相机轨迹</td><td class="d2">⚠️ up-to-scale 且跨相机不一致</td><td>帧间相机相对位姿在变（腕部随臂动=物理对，但无法跨帧对齐）</td></tr>
+  </table>
+  <p class="kbd">根因：腕部 10–30cm 极近特写 vs env ~1m 广角，<b>三者共视太少</b>；无标定→多视图注册退化；env 静止无基线→三角化退化为单目先验；低纹理可变形衣物相对 VGGT 刚体 SfM 训练分布 OOD。</p>
+  <div class="call"><b>追加实测（回应"3帧太少/手臂动幅大"）</b>：澄清——融合喂的是<b>同一时刻 3 同步帧</b>（t200/999/1600 是 3 次独立重建），但"每次仅 3 张近零共视视图"确是 VGGT 最弱配置。改喂<b>时序窗口密采样</b>（手臂大动→给腕部造基线）：<b>A</b>·右腕 20 帧扫掠 → 相机轨迹<b>平滑连贯</b>（单帧拿不到的 egomotion），但 depth 仍在极近抓取段塌(0.75–1.13)；<b>B</b>·三相机紧窗口 18 帧 → 跨相机布局跨窗一致、融合云现<b>桌面+布+夹爪</b>，比裸三元组成形。<b>修正结论</b>：原"融合证伪"软化为——<b>裸 3 同步视图太弱；时序窗口改善轨迹与成形度</b>；但融合<b>正确性</b>（跨相机是否同面）未验、结构性塌陷与 up-to-scale/cloth OOD 仍在。→ 打开"<b>喂短时序 clip 而非孤立帧</b>"这一被低估配置。</div>
+
+  <div class="call ok"><b>结论与转向</b>：放弃"融合三目度量重建"（无标定+低共视，物理不可达）。可用信号 = <b>逐相机相对深度 + 内参 + 自洽点云</b>，以 <b>env 第三人称为 3D 锚</b>。→ 新问题：<b>VGGT-Ω 更该用在数据链路（QC/优化）而非策略输入？</b></div>
+
+  <h3>新方向：VGGT-Ω 用于 VLA 数据链路（QC / 优化）— Claude × Codex 联合研判</h3>
+  <div class="call ok"><b>两边独立分析高度一致</b>：VGGT-Ω 数据侧正确定位 = <b>单相机（env 优先）、几何接地的 QC 弱信号 oracle</b>，不是度量重建/接触估计/多相机融合（已证伪）。</div>
+  <p class="kbd"><b>战略分界</b>：<b style="color:var(--ok)">检测/QC 半边 = 可行（研究态 amber）</b>，不灌进训练只做体检；<b style="color:var(--bad)">优化半边（过滤/重加权/课程/蒸馏）= 大多被 NC 许可堵死（red）</b>——任何让 VGGT 输出决定"训哪些/怎么加权/课程/监督"的路径触及商用即违 FAIR-NC。</p>
+  <table>
+    <tr><th>#</th><th>信号</th><th>输入</th><th>VGGT 独有价值</th><th>NC</th></tr>
+    <tr><td>1</td><td class="hl"><b>env 逐 episode 几何 QC 分</b></td><td>env</td><td>RGB 看着正常但几何塌陷也能抓</td><td>amber→red</td></tr>
+    <tr><td>2</td><td><b>腕部"无用视角"检测</b></td><td>wrist</td><td>锐利 RGB 但几何无用（贴布/被挡）</td><td>amber/red</td></tr>
+    <tr><td>3</td><td>env 静止相机漂移/采集异常</td><td>env</td><td>暴露几何不稳非外观变化</td><td>amber</td></tr>
+    <tr><td>4</td><td>env 时序深度不一致</td><td>env</td><td>2D 帧差没有的相对 3D 一致性</td><td>red/amber</td></tr>
+    <tr><td>5</td><td>register 嵌入聚类去重/覆盖</td><td>env</td><td>可能几何感知分组</td><td>amber/red</td></tr>
+    <tr><td>6–9</td><td>几何课程 / 接触高度 / fold弱标 / <b>深度蒸馏</b></td><td>—</td><td>弱 3D 难度轴 / 相对 z 序</td><td style="color:var(--bad)">多 red</td></tr>
+    <tr><td>10</td><td>多相机融合 QC</td><td>全</td><td>—</td><td class="d3" style="color:var(--bad)">已证伪</td></tr>
+  </table>
+  <p class="kbd"><b>红线</b>：① VGGT 特有信号先和便宜 2D 基线(Laplacian/光流/DINO/CLIP)对比，赢了才算增量；② up-to-scale 无绝对接触高度；③ 衣物 OOD 须专门验证；④ 时序无保证→"坏数据"vs"模型抖动"会混淆。</p>
+  <div class="call"><b>最该先做</b>：<b>#1 env 逐 episode 几何 QC 分</b>（研究态、不进训练→规避 NC）——最便宜、单相机、锚定已验证的 env 单视可用，立刻产出"数据集体检"价值。参照 Robo3R(2602.10101)/VGGT-SLAM 2.0/VGGT-Edit 的 VGGT-后处理思路。</div>
+  <p class="kbd">产物：<code>Scribe/pipeline/vggt-omega/</code>（pixi 环境 + 512/256text 权重 + <code>vggt_triplet.py</code>/<code>render_*.py</code>，work_triplet_qz4_ep0001 下 glb/npz/preview）。</p>
+</div></section>
+
+<!-- 6 -->
+<section id="s6"><div class="wrap">
+  <h2><span class="n">6</span>风险与开放问题</h2>
+  <p class="sub">最大的不是工程量，是"没有针对衣物/接触点的验证基准"</p>
+  <ul>
+    <li><b>无 cloth/contact 基准——最大证据缺口</b>：四组深度/跟踪模型<b>没有一个</b>在夹爪接触点/可变形衣物上报过量化结果；SpatialTracker v1 的 ARAP 刚性先验<b>与衣物相悖</b>；深度偏差恰在接触边界最大。<b>必须在你自己的衣物 episode 上实测。</b></li>
+    <li><b>相对深度两未知(scale+shift)</b>：单 RANSAC 平面只解一个 → 必须配度量模型或<b>已知真实尺寸</b>，否则只是"内部一致"非伪度量。</li>
+    <li><b>低纹理衣物</b>同时破坏深度估计与平面 inlier，两级一起退化。</li>
+    <li><b>遮挡是失败模式</b>：抓取时夹爪点反复被衣物遮挡，<b>2D tracker 的遮挡处理是关键路径</b>，再获取误差直接传进 3D。</li>
+    <li><b>depth 当输入对 RGB 预训练 VLA 收益未证</b>：路线 3 靠 rollout 成功率消融定夺，非训练 loss。</li>
+    <li><b>接触点定义</b>：glyph 点是夹爪尖 / TCP / 衣物接触点？影响抬升与监督语义。</li>
+  </ul>
+</div></section>
+
+<!-- 7 -->
+<section id="s7"><div class="wrap">
+  <h2><span class="n">7</span>下一步决策点（留给你）</h2>
+  <div class="grid g2">
+    <div class="card"><h4>① 主轴路线</h4><p class="mut">建议 <b>1 先打通链路 → 2 为核心 → 3 留作下游消融</b>。</p></div>
+    <div class="card"><h4>② 数据与规模</h4><p class="mut">先在哪几个衣物折叠 + 双臂 episode 上做 smoke？</p></div>
+    <div class="card"><h4>③ 是否补标定/EE</h4><p class="mut">决定能否从"相对 3D"升到"度量 3D"。</p></div>
+    <div class="card"><h4>④ 落地仓库</h4><p class="mut">本 dev/spatial(Scribe) 做原型，还是并入同事 sam3 流水线。</p></div>
+  </div>
+  <div class="call"><b>建议先拍 ①</b>，我据此把路线写成实现计划(spec → plan)，再开工。</div>
+</div></section>
+
+<div class="wrap foot">
+  配套：<code>spatial_guided_plan.md</code>（含完整核实引用清单）。本页为学习用可视化，所有论文出处经两轮联网检索核实；标注"preprint/未核"者见 md 附录。
+</div>
+
+</body>
+</html>
