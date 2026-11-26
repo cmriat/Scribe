@@ -6,6 +6,7 @@ and starts the development server.
 """
 
 import os
+import gzip
 import logging
 import threading
 from pathlib import Path
@@ -330,9 +331,9 @@ def run_server(
         """Landing mode: make deep links work without visiting ``/`` first.
 
         Remote datasets are only registered when the landing page renders, so
-        a bookmarked episode URL after a restart would miss the registry and
-        fall through to the HF Hub lookup. Register on demand instead, and 404
-        if the prefix really doesn't contain the dataset.
+        a bookmarked episode URL after a restart would miss the registry.
+        Register on demand instead, and 404 if the prefix really doesn't
+        contain the dataset.
         """
         view_args = request.view_args or {}
         ns, name = view_args.get("dataset_namespace"), view_args.get("dataset_name")
@@ -341,6 +342,29 @@ def run_server(
         _discover_and_register()
         if not registry.has(ns, name):
             abort(404)
+
+    @app.after_request
+    def _gzip_large_text(response):
+        """Gzip episode pages / JSON (8-20 MB of CSV text, ~3.7x smaller).
+
+        Level 1: ~160 ms for 18 MB; higher levels cost 2-5x more for ~20%
+        extra. Videos (send_from_directory → direct_passthrough) are skipped.
+        """
+        if (
+            response.status_code != 200
+            or response.direct_passthrough
+            or response.mimetype not in ("application/json", "text/html")
+            or "Content-Encoding" in response.headers
+            or "gzip" not in request.headers.get("Accept-Encoding", "")
+        ):
+            return response
+        data = response.get_data()
+        if len(data) < 64 * 1024:
+            return response
+        response.set_data(gzip.compress(data, compresslevel=1))
+        response.headers["Content-Encoding"] = "gzip"
+        response.vary.add("Accept-Encoding")
+        return response
 
     @app.route("/local_videos/<string:dataset_namespace>/<string:dataset_name>/<path:video_rel_path>")
     def local_video_file(dataset_namespace: str, dataset_name: str, video_rel_path: str):

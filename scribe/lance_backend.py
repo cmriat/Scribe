@@ -27,6 +27,7 @@ import logging
 import threading
 import subprocess
 from pathlib import Path
+from collections import deque
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
 
@@ -62,6 +63,15 @@ FFPROBE_BIN = _find_bin("ffprobe")
 
 LANCE_SUFFIX = ".lance"
 CAMERA_KEYS_DEFAULT = ("mid", "left", "right")
+
+# GOP blob read-ahead per ffmpeg input stream, and the shared pool doing the reads.
+_GOP_PREFETCH = 16
+_BLOB_READ_POOL = ThreadPoolExecutor(max_workers=96, thread_name_prefix="lance-blob")
+# reencode: split an episode into up to this many GOP runs encoded in parallel
+# (measured: 8 runs = 4x faster than one encode; more gives nothing), but keep
+# runs at least this many GOPs long so short episodes stay in one piece.
+_REENCODE_SEGMENTS = 8
+_MIN_GOPS_PER_SEGMENT = 8
 
 
 # ---------------------------------------------------------------------------
@@ -111,24 +121,7 @@ def _root_normalize(root):
 
 
 def _root_versions_present(root) -> bool:
-    """True if root looks like a Lance dataset (has a ``_versions/`` subdir).
-
-    For URIs we go through fsspec; the call is one HEAD/LIST and fails closed
-    (returns False) on any error so the caller can fall back to per-episode
-    discovery.
-    """
-    if _is_remote_uri(root):
-        try:
-            import fsspec
-
-            # Route bos:// through s3:// for s3fs's URL parser; see
-            # bos_discovery._to_fsspec_uri for the rationale.
-            fsspec_uri = "s3://" + root[len("bos://") :] if root.startswith("bos://") else root
-            fs, fs_path = fsspec.core.url_to_fs(fsspec_uri)
-            return bool(fs.exists(fs_path.rstrip("/") + "/_versions"))
-        except (OSError, FileNotFoundError, PermissionError) as exc:
-            logger.debug("URI _versions probe failed for %s: %s", root, exc)
-            return False
+    """True if a local root looks like a Lance dataset (has a ``_versions/`` subdir)."""
     p = Path(root)
     return p.is_dir() and (p / "_versions").exists()
 
@@ -136,7 +129,7 @@ def _root_versions_present(root) -> bool:
 # Cache namespace policy slugs. Coexist on disk so switching policies doesn't
 # clobber prior caches (rollback-safe).
 #   copy     — `-c:v copy` remux. Preserves source bitrate (fast, same size as source).
-#   reencode — `libx264 -preset fast -crf 23 -bf 0 -fps_mode passthrough` with
+#   reencode — `libx264 -preset veryfast -crf 23 -bf 0 -fps_mode passthrough` with
 #              ffprobe frame-count assertion before publish. Typical 7-20× smaller
 #              MP4s for sources that were recorded with `speed-preset=ultrafast`
 #              + no CRF (high source bitrate). Falls back to copy on validation
@@ -198,20 +191,22 @@ def _dataset_runtime_namespace(root, repo_id: str) -> str:
 
 
 def _ffprobe_frame_count(path: Path) -> int | None:
-    """Count actual decoded frames in a video file (not the metadata `nb_frames`,
-    which is unreliable). Returns None on probe failure (treat as assertion fail
-    upstream)."""
+    """Count the video packets actually stored in the file (not the metadata
+    `nb_frames`, which is unreliable). Our MP4s are H.264 without B-frames, so
+    one packet = one frame; counting packets equals `-count_frames` but skips
+    decoding (~0.1s vs 10-17s for a 15k-frame episode). Returns None on probe
+    failure (treat as assertion fail upstream)."""
     try:
         r = subprocess.run(
             [
                 FFPROBE_BIN,
                 "-v",
                 "error",
-                "-count_frames",
+                "-count_packets",
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=nb_read_frames",
+                "stream=nb_read_packets",
                 "-of",
                 "default=nokey=1:noprint_wrappers=1",
                 str(path),
@@ -634,19 +629,15 @@ class _EpisodeLance:
         return df
 
     def _first_last(self, column: str):
-        """Fetch column value at this episode's first and last rows. Cheap vs
-        full scan: lance 'fullzip' encoding reads full rows but projection
-        means we only touch 2 rows. `column` is a logical name."""
+        """Fetch column value at this episode's first and last rows with one
+        random-access `take` (half the BOS round-trips of two offset scans).
+        `column` is a logical name."""
         if self._row_count == 0:
             return None, None
         actual = self._actual(column)
-        first = self._ds.to_table(columns=[actual], limit=1, offset=self._row_offset).column(actual)[0].as_py()
-        last = (
-            self._ds.to_table(columns=[actual], limit=1, offset=self._row_offset + self._row_count - 1)
-            .column(actual)[0]
-            .as_py()
-        )
-        return first, last
+        rows = [self._row_offset, self._row_offset + self._row_count - 1]
+        values = self._ds.take(rows, columns=[actual]).column(actual)
+        return values[0].as_py(), values[1].as_py()
 
     def robot_fps(self) -> float:
         first, last = self._first_last("timestamp")
@@ -678,6 +669,13 @@ class _EpisodeLance:
         if not hasattr(self, "_cam_res"):
             self._cam_res: dict[str, tuple[int, int]] = {}
         if cam in self._cam_res:
+            return self._cam_res[cam]
+        # video_lance writers record the (shared) camera resolution in the
+        # schema; use it instead of downloading a ~3 MB GOP just to probe it.
+        meta_w = self.schema_meta.get("video_lance:image_width", "")
+        meta_h = self.schema_meta.get("video_lance:image_height", "")
+        if meta_w.isdigit() and meta_h.isdigit() and int(meta_w) > 0 and int(meta_h) > 0:
+            self._cam_res[cam] = (int(meta_w), int(meta_h))
             return self._cam_res[cam]
         actual_blob = self._actual(cam)
         blob = self._ds.take_blobs(actual_blob, indices=[self._row_offset])[0].read()
@@ -723,8 +721,12 @@ class _EpisodeLance:
             self._video_frame_indices[cam] = layout.video_frame_indices
         return layout
 
-    def write_h264_gops(self, cam: str, stream) -> None:
-        """Write unique H264 GOP blobs to a file-like stream without joining them in memory.
+    def gop_count(self, cam: str) -> int:
+        return len(self._gop_layout(cam).first_indices)
+
+    def write_h264_gops(self, cam: str, stream, gops: slice | None = None) -> None:
+        """Write unique H264 GOP blobs (all, or the `gops` run in GOP order) to a
+        file-like stream without joining them in memory.
 
         `_gop_layout.first_indices` are episode-local rows (0..row_count-1);
         for merged views we add `_row_offset` so `take_blobs` indexes the
@@ -733,10 +735,19 @@ class _EpisodeLance:
         """
         layout = self._gop_layout(cam)
         actual_blob = self._actual(cam)
-        global_indices = [self._row_offset + i for i in layout.first_indices]
+        first_indices = layout.first_indices if gops is None else layout.first_indices[gops]
+        global_indices = [self._row_offset + i for i in first_indices]
         blobs = self._ds.take_blobs(actual_blob, indices=global_indices)
+        # Read ahead up to _GOP_PREFETCH blobs in parallel, write strictly in GOP
+        # order. Sequential BlobFile.read() is latency-bound on BOS (~100 MB/s);
+        # parallel reads reach ~1.5 GB/s while memory stays bounded.
+        pending: deque = deque()
         for blob in blobs:
-            stream.write(blob.read())
+            pending.append(_BLOB_READ_POOL.submit(blob.read))
+            if len(pending) >= _GOP_PREFETCH:
+                stream.write(pending.popleft().result())
+        while pending:
+            stream.write(pending.popleft().result())
 
     def video_frame_indices_for_rows(self, cam: str) -> np.ndarray:
         """Map each robot row to the frame index in the materialized MP4.
@@ -888,7 +899,10 @@ class LanceDataset:
         # .lance per file).
         self._is_merged = False
         root_lance_uri = _lance_uri(self._root)
-        if _root_versions_present(self._root):
+        # Remote: just try to open it — one Lance open (~0.1s) is cheaper than
+        # an fsspec `_versions` probe (~0.45s incl. client setup) and fails the
+        # same way for a directory of episode_*.lance.
+        if self._root_is_remote or _root_versions_present(self._root):
             try:
                 root_ds = lance.dataset(root_lance_uri)
                 if _is_merged_lance(root_ds):
@@ -1261,60 +1275,104 @@ class LanceDataset:
     ) -> bool:
         """Re-encode source GOPs to a smaller, browser-friendly MP4.
 
+        The episode's GOPs are split into up to `_REENCODE_SEGMENTS` contiguous
+        runs, each encoded by its own ffmpeg to raw Annex-B H.264 in parallel
+        (x264 alone is ~1700 fps at 848x480), then byte-concatenated and
+        remuxed to MP4 with `-c:v copy`. Same settings ⇒ identical SPS/PPS in
+        every segment, and every segment starts on an IDR.
+
         Frame-exact contract: `-fps_mode passthrough` keeps every input frame,
         `-bf 0` prevents B-frame reorder, and we ffprobe-count the output to
         ASSERT the frame mapping survived. On any failure (encode error or
         count below required), returns False so the caller falls back to copy.
         """
         gop_size = max(1, int(round(fps)))  # ~1 keyframe/sec; aligns with ~30Hz HIL
-        r = self._run_ffmpeg_with_episode_stream(
-            ep,
-            cam,
-            [
-                FFMPEG_BIN,
-                "-y",
-                "-loglevel",
-                "error",
-                "-fflags",
-                "+genpts",
-                "-f",
-                "h264",
-                "-framerate",
-                f"{fps:.6f}",
-                "-i",
-                "-",
-                "-map",
-                "0:v:0",
-                "-an",
-                "-sn",
-                "-dn",
-                "-fps_mode",
-                "passthrough",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "23",
-                "-pix_fmt",
-                "yuv420p",
-                "-bf",
-                "0",
-                "-g",
-                str(gop_size),
-                "-keyint_min",
-                str(gop_size),
-                "-sc_threshold",
-                "0",
-                "-video_track_timescale",
-                "90000",
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
-                str(tmp),
-            ],
-        )
+        n_gops = ep.gop_count(cam)
+        n_segments = max(1, min(_REENCODE_SEGMENTS, n_gops // _MIN_GOPS_PER_SEGMENT))
+        bounds = np.linspace(0, n_gops, n_segments + 1).astype(int)
+        seg_paths = [tmp.with_name(f"{tmp.name}.seg{i}.h264") for i in range(n_segments)]
+
+        def _encode_segment(i: int) -> subprocess.CompletedProcess:
+            return self._run_ffmpeg_with_episode_stream(
+                ep,
+                cam,
+                [
+                    FFMPEG_BIN,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-fflags",
+                    "+genpts",
+                    "-f",
+                    "h264",
+                    "-framerate",
+                    f"{fps:.6f}",
+                    "-i",
+                    "-",
+                    "-map",
+                    "0:v:0",
+                    "-an",
+                    "-sn",
+                    "-dn",
+                    "-fps_mode",
+                    "passthrough",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-bf",
+                    "0",
+                    "-g",
+                    str(gop_size),
+                    "-keyint_min",
+                    str(gop_size),
+                    "-sc_threshold",
+                    "0",
+                    "-f",
+                    "h264",
+                    str(seg_paths[i]),
+                ],
+                gops=slice(int(bounds[i]), int(bounds[i + 1])),
+            )
+
+        try:
+            with ThreadPoolExecutor(max_workers=n_segments) as pool:
+                results = list(pool.map(_encode_segment, range(n_segments)))
+            r = next((res for res in results if res.returncode != 0), None)
+            if r is None:
+                r = subprocess.run(
+                    [
+                        FFMPEG_BIN,
+                        "-y",
+                        "-loglevel",
+                        "error",
+                        "-fflags",
+                        "+genpts",
+                        "-f",
+                        "h264",
+                        "-framerate",
+                        f"{fps:.6f}",
+                        "-i",
+                        "concat:" + "|".join(str(p) for p in seg_paths),
+                        "-c:v",
+                        "copy",
+                        "-video_track_timescale",
+                        "90000",
+                        "-movflags",
+                        "+faststart",
+                        "-f",
+                        "mp4",
+                        str(tmp),
+                    ],
+                    capture_output=True,
+                )
+        finally:
+            for p in seg_paths:
+                p.unlink(missing_ok=True)
         if r.returncode != 0:
             logger.warning(
                 "reencode failed ep=%d cam=%s: %s; will fall back to copy",
@@ -1339,11 +1397,12 @@ class LanceDataset:
                 tmp.unlink()
             return False
         logger.info(
-            "reencode ok ep=%d cam=%s frames=%d (>= %d required)",
+            "reencode ok ep=%d cam=%s frames=%d (>= %d required) segments=%d",
             episode_index,
             cam,
             encoded,
             min_required_frames,
+            n_segments,
         )
         return True
 
@@ -1437,8 +1496,10 @@ class LanceDataset:
             raise RuntimeError(f"ffmpeg encode failed: {r.stderr.decode(errors='replace')[:500]}")
 
     @staticmethod
-    def _run_ffmpeg_with_episode_stream(ep: _EpisodeLance, cam: str, cmd: list[str]) -> subprocess.CompletedProcess:
-        """Run ffmpeg while streaming GOP blobs to stdin to avoid one large bytes join."""
+    def _run_ffmpeg_with_episode_stream(
+        ep: _EpisodeLance, cam: str, cmd: list[str], gops: slice | None = None
+    ) -> subprocess.CompletedProcess:
+        """Run ffmpeg while streaming GOP blobs (optionally a contiguous run) to stdin."""
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -1448,7 +1509,7 @@ class LanceDataset:
         stderr = b""
         try:
             assert proc.stdin is not None
-            ep.write_h264_gops(cam, proc.stdin)
+            ep.write_h264_gops(cam, proc.stdin, gops)
             proc.stdin.close()
             assert proc.stderr is not None
             stderr = proc.stderr.read()

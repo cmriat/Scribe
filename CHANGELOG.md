@@ -2,6 +2,20 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [0.3.2] - 2026-11-26
+
+### Performance
+
+实测见 ARCHITECTURE.md §3。BOS 上一集约 1.4 万帧的长 episode，首次打开从 ~49 s 降到 ~6 s；本地 2000 帧的 episode 从 ~5 s 降到 ~1.3 s。
+
+- GOP blob 有上限地并行预读后按序写入 ffmpeg（BOS 读取 100 MB/s → 1.5 GB/s），仍保持流式、不整集进内存。
+- `reencode` 按 GOP 切段并行编码后无损拼接，preset 由 `fast` 改为 `veryfast`（同 CRF，PSNR 差 0.4 dB，体积不变）；全帧比对确认与源逐帧对齐。
+- 帧数校验由 `ffprobe -count_frames`（整片解码，10–17 s）改为 `-count_packets`（0.1 s），结果一致。
+- 打开数据集 2.5 s → 0.3–0.5 s：分辨率读 schema 元数据，不再下载 GOP 探测；首尾行一次 `take`；BOS 根目录直接尝试打开，不再用 fsspec 探测 `_versions`。
+- episode 页面与 JSON 响应 gzip 压缩（18 MB → 5 MB，耗时 ~160 ms）。
+
+已有视频缓存继续有效，无需清理。
+
 ## [0.3.1] - 2026-11-26
 
 ### Fixed

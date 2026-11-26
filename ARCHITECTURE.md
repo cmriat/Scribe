@@ -60,7 +60,7 @@ merged 形态要求同一集的行连续。代码内部统一使用 raw 的逻�
 1. **机械臂数据不降采样**：state / action / velocity / effort 保持原始行频率。
 2. **第 N 行对应 MP4 第 `video_frame_indices[N]` 帧**：由每行的 `<cam>_gop_index` 与 `<cam>_frame_index_in_gop` 算出，`_gop_layout()` 负责。前端的 `frameIndexToVideoTime()` / `videoTimeToFrameIndex()` 必须优先用它，`frame_ids` 仅作兼容回退。
 3. **任何转码都不能改变帧数与帧序**：必须 `-fps_mode passthrough` + `-bf 0`，并在发布前校验帧数。
-4. **GOP 流式写入 ffmpeg stdin**：不得把整集 H264 一次性拼进内存。
+4. **GOP 流式写入 ffmpeg stdin**：不得把整集 H264 一次性拼进内存。并行预读有上限（每路 16 个 GOP），按 GOP 顺序写入。
 5. **不以低清、跳帧、少加载列作为默认优化**：如需此类模式，必须显式命名为 preview / debug 且默认关闭。
 
 ### 视频生成策略
@@ -69,11 +69,22 @@ merged 形态要求同一集的行连续。代码内部统一使用 raw 的逻�
 
 | 策略 | 做法 | 特点 |
 |------|------|------|
-| `reencode` | `libx264 -preset fast -crf 23`，产出后用 `ffprobe -count_frames` 校验帧数 | 体积小 7–20 倍；校验不过自动回退到 `copy` |
+| `reencode` | 按 GOP 切成最多 8 段并行 `libx264 -preset veryfast -crf 23`，拼接后 `-c:v copy` 封装；用 `ffprobe -count_packets` 校验帧数 | 体积小约 20 倍；校验不过自动回退到 `copy` |
 | `copy`（代码默认） | `-c:v copy` 直接 remux | 最快，保留源码率 |
 | 兜底 | 全 I 帧编码 | 仅在前两者都失败时使用，文件大 |
 
 缓存位置：`<output_dir>/lance_runtime/videos/<数据集>_<hash>_<策略版本>/`。路径含策略版本号，切换策略不会混存。**缓存目前没有容量上限，需手动清理。**
+
+性能实测（128 核配额，BOS，三路 848×480）：
+
+| 环节 | 现状 | 说明 |
+|------|------|------|
+| 读 GOP | ~1.5 GB/s | 必须并行读；逐个 `BlobFile.read()` 只有 ~100 MB/s |
+| `reencode` | ~8.5k 帧/s（三路合计） | 已吃满 CPU 配额，是长 episode 首开的主要耗时 |
+| `copy` | 一集 ~2 s | 不占 CPU，但每路 MP4 与源同大（长集 ~750 MB） |
+| 打开数据集 | 0.3–0.5 s | 分辨率取自 schema 元数据，首尾行用一次 `take` |
+
+pylance 版本（fork 5.0.0b2 与官方 14.x）对读取速度无影响；官方 14.x 读 `ds.schema` 会因 fork 写入的 `ref_id` 字段报错，暂不切换。
 
 播放同步优先用 `requestVideoFrameCallback`，按实际呈现的视频帧驱动曲线、表格和 3D；浏览器不支持时回退到 `timeupdate`。
 
@@ -132,9 +143,9 @@ Segment 写入时校验：
 ## 7. 已知限制
 
 - **单用户**：BOS 回写直接覆盖，无冲突检测（`bos_sync._check_remote_changed_since` 是预留插入点）；标注文件锁仅单进程有效。
-- **首次打开要等**：当前 episode 的视频完整生成后页面才返回；BOS 模式还要先下载该集全部 GOP。
+- **首次打开要等**：当前 episode 的视频完整生成后页面才返回，`reencode` 下约 1 万帧/3 秒（受 CPU 配额限制）。下一集在后台预生成。
 - **视频缓存无上限**，长期使用会占满磁盘。
-- **大 payload**：CSV 与帧映射整集一次下发，超长 episode 体积可观。
+- **大 payload**：CSV 与帧映射整集一次下发（长集 8–18 MB，gzip 后约 1/4）。
 - **时间基准**：前端以第一路视频为准，它异常会影响整体联动。
 - **Lance 上的标注与导出**尚未做专项验证。
 - **没有自动化测试**，帧对齐靠人工核对。
