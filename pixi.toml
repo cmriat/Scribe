@@ -1,6 +1,6 @@
 [project]
 name = "scribe"
-version = "0.1.0"
+version = "0.3.1"
 description = "LeRobot dataset visualizer & annotator"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
@@ -56,7 +56,7 @@ opencv-python-headless = ">=4.12.0,<5"
 build-pylance = "bash scripts/install_pylance.sh"
 build-pylance-wheel = "pip install --force-reinstall --no-deps third_party/pylance-5.0.0b2-cp39-abi3-manylinux_2_28_x86_64.whl"
 # -- 开发相关 --
-# 启动可视化服务器：DATASET_ROOT=/path/to/dataset pixi run serve
+# 启动可视化服务器（BOS landing 模式）；本地数据集用 DATASET_ROOT=... bash scripts/run.sh
 serve = "bash scripts/run_bos.sh"
 # 下载前端 vendor 依赖（首次使用或 vendor 丢失时执行）
 vendor = "bash scripts/download_vendor.sh"
