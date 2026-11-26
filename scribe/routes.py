@@ -6,23 +6,17 @@ and starts the development server.
 """
 
 import os
-import re
-import json
 import logging
 import threading
 from pathlib import Path
 from datetime import datetime, timezone
 from threading import Lock
 
-import requests
-from flask import Flask, abort, jsonify, request, url_for, redirect, render_template, send_from_directory
-from lerobot.datasets.utils import IterableNamespace
+from flask import Flask, abort, jsonify, request, url_for, redirect, make_response, render_template, send_from_directory
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 from scribe.data import (
-    LOCAL_DATASET_TYPES,
     split_repo_id,
-    get_dataset_info,
     get_episode_data,
     sort_videos_by_order,
     get_episode_timestamps,
@@ -58,21 +52,6 @@ from scribe.annotation_store import (
     build_segment_summary_by_episode,
 )
 from scribe.dataset_registry import DatasetRegistry, derive_slug, _RemoteEntry
-
-# ---------------------------------------------------------------------------
-# Homepage datasets
-# ---------------------------------------------------------------------------
-
-FEATURED_DATASETS = [
-    "lerobot/aloha_static_cups_open",
-    "lerobot/columbia_cairlab_pusht_real",
-    "lerobot/taco_play",
-]
-
-try:
-    from lerobot import available_datasets
-except ImportError:
-    available_datasets = FEATURED_DATASETS
 
 # ---------------------------------------------------------------------------
 # Annotation locks
@@ -227,44 +206,12 @@ def _build_annotation_response_context(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_dataset_or_error(ns: str, name: str, registry: DatasetRegistry):
-    """Resolve a dataset for the (ns, name) URL pair.
-
-    Priority:
-      1. Registry hit (pinned local OR loadable remote via BOS landing).
-      2. Hub fallback via ``get_dataset_info`` — preserves the legacy
-         "navigate-to-any-repo-id-by-URL" behavior when Scribe was launched
-         without a specific dataset.
-
-    Returns the dataset object on success, or a ``(message, http_code)`` tuple
-    that the caller serialises into the appropriate response shape.
-    """
-    repo_id = f"{ns}/{name}"
+def _resolve_dataset(ns: str, name: str, registry: DatasetRegistry):
+    """Return the registered dataset for the (ns, name) URL pair, or abort 404."""
     try:
-        resolved_dataset = registry.get(ns, name)
+        return registry.get(ns, name)
     except KeyError:
-        resolved_dataset = None
-    if resolved_dataset is None:
-        try:
-            resolved_dataset = get_dataset_info(repo_id)
-        except FileNotFoundError:
-            return (
-                "Make sure to convert your LeRobotDataset to v2 & above. See how to convert your dataset at https://github.com/huggingface/lerobot/pull/461",
-                400,
-            )
-
-    dataset_version = (
-        str(resolved_dataset.meta._version)
-        if isinstance(resolved_dataset, LOCAL_DATASET_TYPES)
-        else resolved_dataset.codebase_version
-    )
-    match = re.search(r"v(\d+)\.", dataset_version)
-    if match:
-        major_version = int(match.group(1))
-        if major_version < 2:
-            return "Make sure to convert your LeRobotDataset to v2 & above."
-
-    return resolved_dataset
+        abort(make_response(jsonify({"error": f"unknown dataset: {ns}/{name}"}), 404))
 
 
 def _build_stage_order_by_task(task_store: dict) -> dict[str, list[str]]:
@@ -354,7 +301,7 @@ def run_server(
         except KeyError:
             return None
         candidate = getattr(ds, "video_root", None)
-        if candidate is None and isinstance(ds, LOCAL_DATASET_TYPES):
+        if candidate is None:
             candidate = ds.root / "videos"
         if candidate is None or not Path(candidate).exists():
             return None
@@ -463,7 +410,7 @@ def run_server(
                 vendor_assets=vendor_assets,
             )
 
-        # 2. Single-dataset mode (legacy --root or --repo-id): straight redirect.
+        # 2. Single-dataset mode (--root): straight redirect.
         if initial_repo_id:
             dataset_namespace, dataset_name = split_repo_id(initial_repo_id)
             return redirect(
@@ -475,30 +422,7 @@ def run_server(
                 )
             )
 
-        # 3. Anonymous browse mode (legacy hub homepage with featured list).
-        dataset_param, episode_param = None, None
-        all_params = request.args
-        if "dataset" in all_params:
-            dataset_param = all_params["dataset"]
-        if "episode" in all_params:
-            episode_param = int(all_params["episode"])
-
-        if dataset_param:
-            dataset_namespace, dataset_name = split_repo_id(dataset_param)
-            return redirect(
-                url_for(
-                    "show_episode",
-                    dataset_namespace=dataset_namespace,
-                    dataset_name=dataset_name,
-                    episode_id=episode_param if episode_param is not None else 0,
-                )
-            )
-
-        return render_template(
-            "visualize_dataset_homepage.html",
-            featured_datasets=FEATURED_DATASETS,
-            lerobot_datasets=available_datasets,
-        )
+        abort(404)
 
     @app.route("/<string:dataset_namespace>/<string:dataset_name>")
     def show_first_episode(dataset_namespace, dataset_name):
@@ -541,7 +465,7 @@ def run_server(
         return jsonify({"enabled": True, "status": sync.status(dataset_namespace, dataset_name)})
 
     def _build_episode_payload(
-        dataset_obj: LeRobotDataset | IterableNamespace,
+        dataset_obj: LeRobotDataset | LanceDataset,
         repo_id: str,
         dataset_namespace: str,
         dataset_name: str,
@@ -570,88 +494,60 @@ def run_server(
 
         dataset_info = {
             "repo_id": repo_id,
-            "num_samples": dataset_obj.num_frames
-            if isinstance(dataset_obj, LOCAL_DATASET_TYPES)
-            else dataset_obj.total_frames,
-            "num_episodes": dataset_obj.num_episodes
-            if isinstance(dataset_obj, LOCAL_DATASET_TYPES)
-            else dataset_obj.total_episodes,
+            "num_samples": dataset_obj.num_frames,
+            "num_episodes": dataset_obj.num_episodes,
             "fps": dataset_obj.fps,
         }
 
-        if isinstance(dataset_obj, LOCAL_DATASET_TYPES):
-            if current_preload_thread is not None:
-                current_preload_thread.join()
-                if current_preload_errors:
-                    raise RuntimeError(
-                        f"failed to materialize videos for episode {episode_id}"
-                    ) from current_preload_errors[0]
-                next_ep = episode_id + 1
-                if _env_bool("LANCE_PRELOAD_NEXT", True) and next_ep < dataset_obj.num_episodes:
+        if current_preload_thread is not None:
+            current_preload_thread.join()
+            if current_preload_errors:
+                raise RuntimeError(
+                    f"failed to materialize videos for episode {episode_id}"
+                ) from current_preload_errors[0]
+            next_ep = episode_id + 1
+            if _env_bool("LANCE_PRELOAD_NEXT", True) and next_ep < dataset_obj.num_episodes:
 
-                    def _preload_next_episode() -> None:
-                        try:
-                            dataset_obj._preload_videos(next_ep)
-                        except Exception:
-                            logging.warning("background video materialization failed ep=%d", next_ep, exc_info=True)
-
-                    threading.Thread(
-                        target=_preload_next_episode,
-                        daemon=True,
-                    ).start()
-            video_paths = [dataset_obj.meta.get_video_file_path(episode_id, key) for key in dataset_obj.meta.video_keys]
-            video_root_here = _dataset_video_root(dataset_namespace, dataset_name)
-            videos_info = []
-            for video_path in video_paths:
-                normalized_video_path = Path(video_path)
-                if normalized_video_path.is_absolute() and video_root_here is not None:
+                def _preload_next_episode() -> None:
                     try:
-                        normalized_video_path = normalized_video_path.relative_to(video_root_here)
-                    except ValueError:
-                        normalized_video_path = Path(video_path.name)
+                        dataset_obj._preload_videos(next_ep)
+                    except Exception:
+                        logging.warning("background video materialization failed ep=%d", next_ep, exc_info=True)
 
-                video_rel_path = normalized_video_path.as_posix().replace("\\", "/")
-                if video_rel_path.startswith("videos/"):
-                    video_rel_path = video_rel_path[len("videos/") :]
+                threading.Thread(
+                    target=_preload_next_episode,
+                    daemon=True,
+                ).start()
+        video_paths = [dataset_obj.meta.get_video_file_path(episode_id, key) for key in dataset_obj.meta.video_keys]
+        video_root_here = _dataset_video_root(dataset_namespace, dataset_name)
+        videos_info = []
+        for video_path in video_paths:
+            normalized_video_path = Path(video_path)
+            if normalized_video_path.is_absolute() and video_root_here is not None:
+                try:
+                    normalized_video_path = normalized_video_path.relative_to(video_root_here)
+                except ValueError:
+                    normalized_video_path = Path(video_path.name)
 
-                videos_info.append(
-                    {
-                        "url": url_for(
-                            "local_video_file",
-                            dataset_namespace=dataset_namespace,
-                            dataset_name=dataset_name,
-                            video_rel_path=video_rel_path,
-                        ),
-                        "filename": video_path.parent.name,
-                    }
-                )
-            tasks = dataset_obj.meta.episodes[episode_id]["tasks"]
-            video_seek_info = (
-                dataset_obj.get_episode_video_seek_info(episode_id) if isinstance(dataset_obj, LanceDataset) else {}
-            )
-        else:
-            video_keys = [key for key, ft in dataset_obj.features.items() if ft["dtype"] == "video"]
-            videos_info = [
+            video_rel_path = normalized_video_path.as_posix().replace("\\", "/")
+            if video_rel_path.startswith("videos/"):
+                video_rel_path = video_rel_path[len("videos/") :]
+
+            videos_info.append(
                 {
-                    "url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/"
-                    + dataset_obj.video_path.format(
-                        episode_chunk=int(episode_id) // dataset_obj.chunks_size,
-                        video_key=video_key,
-                        episode_index=episode_id,
+                    "url": url_for(
+                        "local_video_file",
+                        dataset_namespace=dataset_namespace,
+                        dataset_name=dataset_name,
+                        video_rel_path=video_rel_path,
                     ),
-                    "filename": video_key,
+                    "filename": video_path.parent.name,
                 }
-                for video_key in video_keys
-            ]
-
-            response = requests.get(
-                f"https://huggingface.co/datasets/{repo_id}/resolve/main/meta/episodes.jsonl", timeout=5
             )
-            response.raise_for_status()
-            tasks_jsonl = [json.loads(line) for line in response.text.splitlines() if line.strip()]
-            filtered_tasks_jsonl = [row for row in tasks_jsonl if row["episode_index"] == episode_id]
-            tasks = filtered_tasks_jsonl[0]["tasks"]
-            video_seek_info = {}
+        tasks = dataset_obj.meta.episodes[episode_id]["tasks"]
+        video_seek_info = (
+            dataset_obj.get_episode_video_seek_info(episode_id) if isinstance(dataset_obj, LanceDataset) else {}
+        )
 
         videos_info = sort_videos_by_order(videos_info)
 
@@ -662,13 +558,7 @@ def run_server(
         annotation_response_context = _build_annotation_response_context(annotation_context, language_instruction)
 
         if episodes_value is None:
-            episodes_value = list(
-                range(
-                    dataset_obj.num_episodes
-                    if isinstance(dataset_obj, LOCAL_DATASET_TYPES)
-                    else dataset_obj.total_episodes
-                )
-            )
+            episodes_value = list(range(dataset_obj.num_episodes))
 
         action_source_track = _compute_action_source_track(dataset_obj, episode_id)
 
@@ -691,9 +581,7 @@ def run_server(
     @app.route("/<string:dataset_namespace>/<string:dataset_name>/episode_<int:episode_id>")
     def show_episode(dataset_namespace, dataset_name, episode_id):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple) or isinstance(resolved_dataset, str):
-            return resolved_dataset
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         payload = _build_episode_payload(
             resolved_dataset,
@@ -727,12 +615,7 @@ def run_server(
     @app.route("/<string:dataset_namespace>/<string:dataset_name>/episode_<int:episode_id>.json")
     def show_episode_json(dataset_namespace, dataset_name, episode_id):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         payload = _build_episode_payload(
             resolved_dataset,
@@ -750,12 +633,7 @@ def run_server(
     )
     def get_episode_curation(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         curation_context = _build_episode_curation_context(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -797,12 +675,7 @@ def run_server(
     )
     def upsert_episode_curation(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         curation_context = _build_episode_curation_context(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -861,12 +734,7 @@ def run_server(
     )
     def export_episode_delete_candidates(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         curation_context = _build_episode_curation_context(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -902,12 +770,7 @@ def run_server(
     )
     def get_task_annotation_config(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         annotation_context, task_store, error_response = _load_task_store_or_error(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -933,12 +796,7 @@ def run_server(
     )
     def get_segment_annotations(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         annotation_context, task_store, error_response = _load_task_store_or_error(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -1010,12 +868,7 @@ def run_server(
     )
     def upsert_segment_annotation(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         annotation_context, task_store, error_response = _load_task_store_or_error(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -1206,12 +1059,7 @@ def run_server(
     )
     def delete_segment_annotation(dataset_namespace, dataset_name, segment_id):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         annotation_context, task_store, error_response = _load_task_store_or_error(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -1300,12 +1148,7 @@ def run_server(
     )
     def get_frame_events(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         annotation_context, _, error_response = _load_task_store_or_error(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -1334,12 +1177,7 @@ def run_server(
     )
     def upsert_frame_event(dataset_namespace, dataset_name):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         annotation_context, task_store, error_response = _load_task_store_or_error(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)
@@ -1406,12 +1244,7 @@ def run_server(
     )
     def delete_frame_event(dataset_namespace, dataset_name, event_id):
         repo_id = f"{dataset_namespace}/{dataset_name}"
-        resolved_dataset = _resolve_dataset_or_error(dataset_namespace, dataset_name, registry)
-        if isinstance(resolved_dataset, tuple):
-            message, code = resolved_dataset
-            return jsonify({"error": message}), code
-        if isinstance(resolved_dataset, str):
-            return jsonify({"error": resolved_dataset}), 400
+        resolved_dataset = _resolve_dataset(dataset_namespace, dataset_name, registry)
 
         annotation_context, _, error_response = _load_task_store_or_error(
             registry.annotation_context(dataset_namespace, dataset_name, repo_id)

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-from scribe.data import split_repo_id, get_dataset_info
+from scribe.data import split_repo_id
 from scribe.routes import run_server
 from scribe.bos_sync import DEFAULT_AUTOSAVE_INTERVAL_S, BosSync, AutoSaver
 from scribe.bos_discovery import is_remote_uri
@@ -383,13 +383,13 @@ def main():
         "--repo-id",
         type=str,
         default=None,
-        help="Name of hugging face repositery containing a LeRobotDataset dataset (e.g. `lerobot/pusht` for https://huggingface.co/datasets/lerobot/pusht).",
+        help="Display id for the local dataset, `namespace/name` (defaults to `local/<root dir name>`).",
     )
     parser.add_argument(
         "--root",
         type=Path,
         default=None,
-        help="Root directory for a dataset stored locally (e.g. `--root data`). By default, the dataset will be loaded from hugging face cache folder, or downloaded from the hub if available.",
+        help="Local dataset root: a LeRobot v2.1 directory, a single `.lance`, or a directory of `episode_*.lance`.",
     )
     parser.add_argument(
         "--bos-prefix",
@@ -406,12 +406,6 @@ def main():
         type=int,
         default=DEFAULT_AUTOSAVE_INTERVAL_S,
         help="Seconds between background BOS annotation pushes (landing mode only).",
-    )
-    parser.add_argument(
-        "--load-from-hf-hub",
-        type=int,
-        default=0,
-        help="Load videos and parquet files from HF Hub rather than local system.",
     )
     parser.add_argument(
         "--episodes",
@@ -474,14 +468,17 @@ def main():
     bos_prefix = args.bos_prefix
     repo_id = args.repo_id
     root = args.root
-    load_from_hf_hub = bool(args.load_from_hf_hub)
     enable_3darm = _parse_bool_flag(args.arm3d, "--3darm")
 
     if bos_prefix is not None:
         if not is_remote_uri(bos_prefix):
             raise SystemExit(f"--bos-prefix must be a bos:// or s3:// URI, got {bos_prefix!r}")
-        if root is not None or repo_id is not None or load_from_hf_hub:
-            raise SystemExit("--bos-prefix is mutually exclusive with --root / --repo-id / --load-from-hf-hub")
+        if root is not None or repo_id is not None:
+            raise SystemExit("--bos-prefix is mutually exclusive with --root / --repo-id")
+    elif root is None:
+        raise SystemExit("pass either --root <local dataset> or --bos-prefix <bos://...>")
+    elif repo_id is None:
+        repo_id = "local"
 
     output_dir = _resolve_output_dir(args.output_dir)
     runtime_dir = output_dir / "lance_runtime"
@@ -518,7 +515,7 @@ def main():
                 )
                 repo_id = normalized_repo_id
 
-            if not load_from_hf_hub and is_lance_root(root):
+            if is_lance_root(root):
                 logging.info("detected lance root at %s; using runtime dir %s", root, runtime_dir)
                 dataset = LanceDataset(repo_id=repo_id, root=root, runtime_dir=runtime_dir)
                 if _env_bool("LANCE_PREENCODE_ALL", False):
@@ -542,11 +539,7 @@ def main():
                 else:
                     logging.info("Lance full-dataset video pre-materialization disabled (LANCE_PREENCODE_ALL=false)")
             else:
-                dataset = (
-                    LeRobotDataset(repo_id, root=root, tolerance_s=args.tolerance_s)
-                    if not load_from_hf_hub
-                    else get_dataset_info(repo_id)
-                )
+                dataset = LeRobotDataset(repo_id, root=root, tolerance_s=args.tolerance_s)
             ns, name = split_repo_id(dataset.repo_id)
             registry.pin(
                 ns=ns,

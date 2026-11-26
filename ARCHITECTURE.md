@@ -10,10 +10,10 @@ scripts/run.sh (本地)   scripts/run_bos.sh (BOS)
                          │
                   app.main()  解析参数，组装 DatasetRegistry
                          │
-        ┌────────────────┼──────────────────────┐
-   --root 本地        --bos-prefix            --repo-id Hub
-   启动即加载          首页列出，点击才加载     （遗留路径，计划移除）
-        └────────────────┼──────────────────────┘
+              ┌──────────┴───────────┐
+         --root 本地             --bos-prefix
+         启动即加载              首页列出，点击才加载
+              └──────────┬───────────┘
                          │
                 routes.run_server()  Flask
                          │

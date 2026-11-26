@@ -23,9 +23,7 @@ Two kinds of registrations coexist:
   sync slot registered so an in-flight ``mark_dirty`` from a concurrent route
   handler can't be silently dropped.
 
-For hub (non-local) datasets the registry is bypassed entirely: the legacy
-``--repo-id`` flow constructs an ``IterableNamespace`` and pins it; the BOS
-landing flow only ever produces ``LanceDataset`` instances.
+The BOS landing flow only ever produces ``LanceDataset`` instances.
 """
 
 from __future__ import annotations
@@ -85,8 +83,8 @@ class _RemoteEntry:
 class _PinnedEntry:
     ns: str
     name: str
-    obj: Any  # LeRobotDataset | LanceDataset | IterableNamespace
-    annotation_dir: Optional[Path]  # None for hub datasets
+    obj: Any  # LeRobotDataset | LanceDataset
+    annotation_dir: Optional[Path]
 
 
 # ---------------------------------------------------------------------------

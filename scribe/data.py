@@ -2,7 +2,7 @@
 Data loading, caching, and episode payload building for LeRobot datasets.
 
 This module has no Flask dependency. It provides pure data access logic
-operating on LeRobotDataset / IterableNamespace objects.
+operating on LeRobotDataset / LanceDataset objects.
 """
 
 import logging
@@ -11,17 +11,9 @@ from threading import Lock
 from collections import OrderedDict
 
 import numpy as np
-import pandas as pd
-import requests
-from lerobot.datasets.utils import IterableNamespace
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 from scribe.lance_backend import LanceDataset
-
-# Anywhere the code used to do `isinstance(x, LeRobotDataset)` to mean
-# "local dataset with .root / .hf_dataset / .episode_data_index / .meta"
-# we now accept LanceDataset too.
-LOCAL_DATASET_TYPES = (LeRobotDataset, LanceDataset)
 
 # ---------------------------------------------------------------------------
 # Video display order
@@ -78,16 +70,14 @@ _episode_timestamp_cache: OrderedDict[tuple[str, int], np.ndarray] = OrderedDict
 _episode_timestamp_cache_lock = Lock()
 
 
-def _get_dataset_cache_key(dataset: LeRobotDataset | IterableNamespace) -> str:
+def _get_dataset_cache_key(dataset: LeRobotDataset | LanceDataset) -> str:
     repo_id = getattr(dataset, "repo_id", "")
-    if isinstance(dataset, LOCAL_DATASET_TYPES):
-        # LanceDataset.root may be a bos:// / s3:// URI string, so we route
-        # through `root_id` (a portable str) instead of assuming a Path.
-        root_id = getattr(dataset, "root_id", None)
-        if root_id is None:
-            root_id = str(dataset.root.resolve())  # LeRobotDataset (always local Path)
-        return f"local:{root_id}:{repo_id}"
-    return f"hub:{repo_id}"
+    # LanceDataset.root may be a bos:// / s3:// URI string, so we route
+    # through `root_id` (a portable str) instead of assuming a Path.
+    root_id = getattr(dataset, "root_id", None)
+    if root_id is None:
+        root_id = str(dataset.root.resolve())  # LeRobotDataset (always local Path)
+    return f"local:{root_id}:{repo_id}"
 
 
 def _get_cached_episode_data(cache_key: tuple[str, int]):
@@ -156,7 +146,7 @@ def get_ep_csv_fname(episode_id: int):
     return f"episode_{episode_id}.csv"
 
 
-def get_episode_data(dataset: LeRobotDataset | IterableNamespace, episode_index):
+def get_episode_data(dataset: LeRobotDataset | LanceDataset, episode_index):
     """Get a csv str containing timeseries data of an episode (e.g. state and action).
     This file will be loaded by Dygraph javascript to plot data in real time."""
     cache_key = (_get_dataset_cache_key(dataset), int(episode_index))
@@ -189,11 +179,7 @@ def get_episode_data(dataset: LeRobotDataset | IterableNamespace, episode_index)
     used_header_names = {"timestamp"}
 
     for column_name in selected_columns:
-        dim_state = (
-            dataset.meta.shapes[column_name][0]
-            if isinstance(dataset, LOCAL_DATASET_TYPES)
-            else dataset.features[column_name].shape[0]
-        )
+        dim_state = dataset.meta.shapes[column_name][0]
 
         if "names" in dataset.features[column_name] and dataset.features[column_name]["names"]:
             column_names = dataset.features[column_name]["names"]
@@ -219,20 +205,11 @@ def get_episode_data(dataset: LeRobotDataset | IterableNamespace, episode_index)
 
     requested_columns = ["timestamp", *selected_columns]
 
-    if isinstance(dataset, LOCAL_DATASET_TYPES):
-        from_idx = dataset.episode_data_index["from"][episode_index]
-        to_idx = dataset.episode_data_index["to"][episode_index]
-        data = (
-            dataset.hf_dataset.select(range(from_idx, to_idx)).select_columns(requested_columns).with_format("numpy")
-        )[:]
-    else:
-        repo_id = dataset.repo_id
-
-        url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/" + dataset.data_path.format(
-            episode_chunk=int(episode_index) // dataset.chunks_size, episode_index=episode_index
-        )
-        df = pd.read_parquet(url, columns=requested_columns)
-        data = {column_name: df[column_name].to_numpy(copy=False) for column_name in requested_columns}
+    from_idx = dataset.episode_data_index["from"][episode_index]
+    to_idx = dataset.episode_data_index["to"][episode_index]
+    data = (dataset.hf_dataset.select(range(from_idx, to_idx)).select_columns(requested_columns).with_format("numpy"))[
+        :
+    ]
 
     blocks = [_as_2d_array(data["timestamp"])]
     blocks.extend(_as_2d_array(data[column_name]) for column_name in selected_columns)
@@ -251,38 +228,25 @@ def get_episode_data(dataset: LeRobotDataset | IterableNamespace, episode_index)
     return result
 
 
-def get_episode_timestamps(dataset: LeRobotDataset | IterableNamespace, episode_index: int) -> np.ndarray:
+def get_episode_timestamps(dataset: LeRobotDataset | LanceDataset, episode_index: int) -> np.ndarray:
     cache_key = (_get_dataset_cache_key(dataset), int(episode_index))
     cached = _get_cached_episode_timestamps(cache_key)
     if cached is not None:
         return cached
 
-    if isinstance(dataset, LOCAL_DATASET_TYPES):
-        from_idx = dataset.episode_data_index["from"][episode_index]
-        to_idx = dataset.episode_data_index["to"][episode_index]
-        data = (dataset.hf_dataset.select(range(from_idx, to_idx)).select_columns(["timestamp"]).with_format("numpy"))[
-            :
-        ]
-        timestamps = np.asarray(data["timestamp"], dtype=np.float64).reshape(-1)
-    else:
-        repo_id = dataset.repo_id
-        url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/" + dataset.data_path.format(
-            episode_chunk=int(episode_index) // dataset.chunks_size,
-            episode_index=episode_index,
-        )
-        df = pd.read_parquet(url, columns=["timestamp"])
-        timestamps = df["timestamp"].to_numpy(dtype=np.float64, copy=False)
+    from_idx = dataset.episode_data_index["from"][episode_index]
+    to_idx = dataset.episode_data_index["to"][episode_index]
+    data = (dataset.hf_dataset.select(range(from_idx, to_idx)).select_columns(["timestamp"]).with_format("numpy"))[:]
+    timestamps = np.asarray(data["timestamp"], dtype=np.float64).reshape(-1)
 
     _set_cached_episode_timestamps(cache_key, timestamps)
     return timestamps
 
 
-def get_episode_frame_count(dataset: LeRobotDataset | IterableNamespace, episode_index: int) -> int:
-    if isinstance(dataset, LOCAL_DATASET_TYPES):
-        episode_meta = dataset.meta.episodes[episode_index]
-        length = episode_meta.get("length")
-        if isinstance(length, int):
-            return length
+def get_episode_frame_count(dataset: LeRobotDataset | LanceDataset, episode_index: int) -> int:
+    length = dataset.meta.episodes[episode_index].get("length")
+    if isinstance(length, int):
+        return length
     return int(len(get_episode_timestamps(dataset, episode_index)))
 
 
@@ -298,11 +262,3 @@ def get_episode_language_instruction(dataset: LeRobotDataset, ep_index: int) -> 
     first_frame_idx = dataset.episode_data_index["from"][ep_index].item()
     language_instruction = dataset.hf_dataset[first_frame_idx]["language_instruction"]
     return language_instruction.removeprefix("tf.Tensor(b'").removesuffix("', shape=(), dtype=string)")
-
-
-def get_dataset_info(repo_id: str) -> IterableNamespace:
-    response = requests.get(f"https://huggingface.co/datasets/{repo_id}/resolve/main/meta/info.json", timeout=5)
-    response.raise_for_status()
-    dataset_info = response.json()
-    dataset_info["repo_id"] = repo_id
-    return IterableNamespace(dataset_info)
