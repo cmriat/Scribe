@@ -2856,7 +2856,41 @@
 
                     const initialUrlTime = useUrlTime ? this.parseTimeFromUrl() : null;
 
-                    this.dygraph = new Dygraph(document.getElementById('graph'), this.csvBlobUrl, {
+                    // Series colors and line styles are known from the payload, so they go
+                    // into the constructor: changing them after the first draw would
+                    // render every curve twice.
+                    const colors = [];
+                    let lightness = 30;
+                    for (const column of this.columns) {
+                        const nValues = column.value.length;
+                        for (let index = 0; index < nValues; index += 1) {
+                            const hue = Math.floor((360 * index) / nValues);
+                            colors.push(`hsl(${hue}, 100%, ${lightness}%)`);
+                        }
+                        lightness += 35;
+                    }
+
+                    const headerEnd = csvDataStr.indexOf('\n');
+                    const labels = (headerEnd < 0 ? csvDataStr : csvDataStr.slice(0, headerEnd)).split(',').slice(1);
+                    const series = {};
+                    let labelStartIndex = 0;
+                    for (const column of this.columns) {
+                        const isActionSeries = column.key === 'action' || column.key.endsWith('.action');
+                        const nValues = column.value.length;
+                        if (isActionSeries) {
+                            for (let index = labelStartIndex; index < labelStartIndex + nValues; index++) {
+                                const seriesLabel = labels[index];
+                                if (seriesLabel) {
+                                    series[seriesLabel] = { strokePattern: [8, 4] };
+                                }
+                            }
+                        }
+                        labelStartIndex += nValues;
+                    }
+
+                    const dygraph = new Dygraph(document.getElementById('graph'), this.csvBlobUrl, {
+                                            colors,
+                                            series,
                                             pixelsPerPoint: 0.01,
                                             legend: 'always',
                                             labelsDiv: document.getElementById('labels'),
@@ -2888,6 +2922,7 @@
                                                 }
                                             },
                                             pointClickCallback: (event, point) => {
+                        // Exactly one color per series, or every later column's colors shift.
                                                 this.dygraphTime = point.xval;
                                                 this.updateTableValues(this.dygraphTime);
                                                 this.syncRobotPose(this.dygraphTime);
@@ -2910,36 +2945,6 @@
                                                     this.colors = this.dygraph.getColors();
                                                     this.checked = Array(this.colors.length).fill(true);
 
-                                                    const colors = [];
-                                                    let lightness = 30;
-                                                    for(const column of this.columns){
-                                                        const nValues = column.value.length;
-                                                        const hueStep = Math.max(1, Math.floor(360 / Math.max(1, nValues)));
-                                                        for (let hue = 0; hue < 360; hue += hueStep) {
-                                                            const color = `hsl(${hue}, 100%, ${lightness}%)`;
-                                                            colors.push(color);
-                                                        }
-                                                        lightness += 35;
-                                                    }
-
-                                                    const labels = this.dygraph.getLabels().slice(1);
-                                                    const series = {};
-                                                    let labelStartIndex = 0;
-                                                    for (const column of this.columns) {
-                                                        const isActionSeries = column.key === 'action' || column.key.endsWith('.action');
-                                                        const nValues = column.value.length;
-                                                        if (isActionSeries) {
-                                                            for (let index = labelStartIndex; index < labelStartIndex + nValues; index++) {
-                                                                const seriesLabel = labels[index];
-                                                                if (seriesLabel) {
-                                                                    series[seriesLabel] = { strokePattern: [8, 4] };
-                                                                }
-                                                            }
-                                                        }
-                                                        labelStartIndex += nValues;
-                                                    }
-
-                                                    this.dygraph.updateOptions({ colors, series });
                                                     this.colors = colors;
                                                     this.buildRobotDriverLookup();
 
@@ -3204,6 +3209,10 @@
                 },
 
                 setRobotDriver(driverKey) {
+                    // Keep the chart out of Alpine's reactivity: through a reactive proxy
+                    // every internal array access of Dygraph pays for a proxy trap.
+                    dygraph.__v_skip = true;
+                    this.dygraph = dygraph;
                     if (!this.robotEnabled || !(driverKey in this.robotDriverLookup)) {
                         return;
                     }
