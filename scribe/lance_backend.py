@@ -167,6 +167,9 @@ def _video_cache_version() -> str:
 class _GopLayout:
     first_indices: list[int]
     video_frame_indices: np.ndarray
+    # Per GOP (sorted GOP order): its first video frame index and frame count.
+    gop_starts: list[int]
+    gop_lengths: list[int]
 
 
 def _dataset_runtime_namespace(root, repo_id: str) -> str:
@@ -220,6 +223,44 @@ def _ffprobe_frame_count(path: Path) -> int | None:
         return int(r.stdout.strip())
     except (subprocess.SubprocessError, ValueError):
         return None
+
+
+def reencode_h264_args(fps: float) -> list[str]:
+    """ffmpeg output options for the `reencode` policy, shared by the MP4 and
+    the per-GOP stream paths. Frame-exact: `-fps_mode passthrough` keeps every
+    input frame and `-bf 0` keeps decode order equal to display order.
+
+    `-threads` is fixed because many encodes run at once and x264 would size
+    its pool from nproc, which in a container counts the host, not the quota
+    (measured: 56 → 30 threads per process, 6 concurrent GOPs slightly faster)."""
+    gop_size = str(max(1, int(round(fps))))  # ~1 keyframe/sec; aligns with ~30Hz HIL
+    return [
+        "-map",
+        "0:v:0",
+        "-an",
+        "-sn",
+        "-dn",
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "4",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-bf",
+        "0",
+        "-g",
+        gop_size,
+        "-keyint_min",
+        gop_size,
+        "-sc_threshold",
+        "0",
+    ]
 
 
 def _env_int(name: str, default: int, minimum: int = 1) -> int:
@@ -715,6 +756,8 @@ class _EpisodeLance:
                 [offsets[int(g)] + int(i) for g, i in zip(gops, frame_in_gop, strict=True)],
                 dtype=np.int64,
             ),
+            gop_starts=[offsets[g] for g in sorted(gop_lengths)],
+            gop_lengths=[gop_lengths[g] for g in sorted(gop_lengths)],
         )
         with self._cache_lock:
             self._gop_layouts[cam] = layout
@@ -723,6 +766,11 @@ class _EpisodeLance:
 
     def gop_count(self, cam: str) -> int:
         return len(self._gop_layout(cam).first_indices)
+
+    def read_gop(self, cam: str, gop: int) -> bytes:
+        """Read one H264 GOP blob; `gop` is its position in sorted GOP order."""
+        row = self._row_offset + self._gop_layout(cam).first_indices[gop]
+        return self._ds.take_blobs(self._actual(cam), indices=[row])[0].read()
 
     def write_h264_gops(self, cam: str, stream, gops: slice | None = None) -> None:
         """Write unique H264 GOP blobs (all, or the `gops` run in GOP order) to a
@@ -1286,7 +1334,6 @@ class LanceDataset:
         ASSERT the frame mapping survived. On any failure (encode error or
         count below required), returns False so the caller falls back to copy.
         """
-        gop_size = max(1, int(round(fps)))  # ~1 keyframe/sec; aligns with ~30Hz HIL
         n_gops = ep.gop_count(cam)
         n_segments = max(1, min(_REENCODE_SEGMENTS, n_gops // _MIN_GOPS_PER_SEGMENT))
         bounds = np.linspace(0, n_gops, n_segments + 1).astype(int)
@@ -1309,29 +1356,7 @@ class LanceDataset:
                     f"{fps:.6f}",
                     "-i",
                     "-",
-                    "-map",
-                    "0:v:0",
-                    "-an",
-                    "-sn",
-                    "-dn",
-                    "-fps_mode",
-                    "passthrough",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    "23",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-bf",
-                    "0",
-                    "-g",
-                    str(gop_size),
-                    "-keyint_min",
-                    str(gop_size),
-                    "-sc_threshold",
-                    "0",
+                    *reencode_h264_args(fps),
                     "-f",
                     "h264",
                     str(seg_paths[i]),

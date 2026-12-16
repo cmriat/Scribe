@@ -57,10 +57,12 @@ pixi run serve                                        # http://localhost:9016
 |------|----------|------|
 | `PORT` / `HOST` | `9006`（本地）/ `9016`（BOS），`0.0.0.0` | 监听地址 |
 | `ARM3D` | `false` | 显示 3D 机械臂面板 |
+| `SCRIBE_VIDEO_MODE` | `stream` | `stream` 按 GOP 分段按需下发，打开即播；`mp4` 为旧方式，先生成整集 MP4 |
 | `LANCE_VIDEO_POLICY` | `reencode` | `reencode` 转码后体积小 7–20 倍；`copy` 不转码、最快 |
-| `LANCE_PRELOAD_NEXT` | `true` | 后台预加载下一个 episode |
-| `LANCE_PREENCODE_ALL` | `true`（本地）/ `false`（BOS） | 启动后后台生成全部 episode 视频 |
-| `LANCE_VIDEO_WORKERS` | `3` | 视频生成并发数（对应三路相机） |
+| `SCRIBE_SEGMENT_CACHE_GB` | `20` | `stream` + `reencode` 的分段磁盘缓存上限，超出自动删最久未用的 |
+| `LANCE_PRELOAD_NEXT` | `true` | 仅 `mp4`：后台预加载下一个 episode |
+| `LANCE_PREENCODE_ALL` | `true`（本地）/ `false`（BOS） | 仅 `mp4`：启动后后台生成全部 episode 视频 |
+| `LANCE_VIDEO_WORKERS` | `3` | 仅 `mp4`：视频生成并发数（对应三路相机） |
 | `SCRIBE_DATASET_LRU` | `3` | BOS 模式下同时常驻内存的数据集数 |
 | `AUTOSAVE_INTERVAL_S` | `60` | BOS 模式下标注自动回写间隔（秒） |
 

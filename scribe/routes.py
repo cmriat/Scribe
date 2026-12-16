@@ -13,7 +13,18 @@ from pathlib import Path
 from datetime import datetime, timezone
 from threading import Lock
 
-from flask import Flask, abort, jsonify, request, url_for, redirect, make_response, render_template, send_from_directory
+from flask import (
+    Flask,
+    Response,
+    abort,
+    jsonify,
+    request,
+    url_for,
+    redirect,
+    make_response,
+    render_template,
+    send_from_directory,
+)
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 from scribe.data import (
@@ -24,6 +35,7 @@ from scribe.data import (
     get_episode_frame_count,
 )
 from scribe.bos_sync import BosSync, AutoSaver
+from scribe.video_stream import video_mode, streamer_for
 from scribe.bos_discovery import (
     DEFAULT_CACHE_TTL_S,
     invalidate_cache as bos_discovery_invalidate_cache,
@@ -373,6 +385,33 @@ def run_server(
             abort(404)
         return send_from_directory(video_root.as_posix(), video_rel_path, conditional=True)
 
+    def _video_segment_response(dataset_namespace: str, dataset_name: str, build) -> Response:
+        dataset_obj = _resolve_dataset(dataset_namespace, dataset_name, registry)
+        if not isinstance(dataset_obj, LanceDataset):
+            abort(404)
+        try:
+            data, codec = build(streamer_for(dataset_obj))
+        except KeyError:
+            abort(404)
+        response = Response(data, mimetype="video/mp4")
+        # URLs carry the dataset + policy version, so the bytes behind one never change.
+        response.headers["Cache-Control"] = "private, max-age=86400, immutable"
+        if codec:
+            response.headers["X-Scribe-Codec"] = codec
+        return response
+
+    @app.route("/<string:dataset_namespace>/<string:dataset_name>/video/<int:episode_id>/<string:cam>/init.mp4")
+    def video_init_segment(dataset_namespace: str, dataset_name: str, episode_id: int, cam: str):
+        return _video_segment_response(
+            dataset_namespace, dataset_name, lambda streamer: streamer.init_segment(episode_id, cam)
+        )
+
+    @app.route("/<string:dataset_namespace>/<string:dataset_name>/video/<int:episode_id>/<string:cam>/<int:gop>.m4s")
+    def video_media_segment(dataset_namespace: str, dataset_name: str, episode_id: int, cam: str, gop: int):
+        return _video_segment_response(
+            dataset_namespace, dataset_name, lambda streamer: (streamer.media_segment(episode_id, cam, gop), None)
+        )
+
     @app.route("/")
     def homepage():
         # 1. Landing mode (BOS prefix configured): show dataset list.
@@ -500,7 +539,8 @@ def run_server(
         curation_context = _build_episode_curation_context(annotation_context)
         current_preload_thread = None
         current_preload_errors: list[Exception] = []
-        if isinstance(dataset_obj, LanceDataset):
+        stream_videos = isinstance(dataset_obj, LanceDataset) and video_mode() == "stream"
+        if isinstance(dataset_obj, LanceDataset) and not stream_videos:
             # Start materialization while building the CSV/metadata payload.
             def _preload_current_episode() -> None:
                 try:
@@ -542,7 +582,8 @@ def run_server(
                     target=_preload_next_episode,
                     daemon=True,
                 ).start()
-        video_paths = [dataset_obj.meta.get_video_file_path(episode_id, key) for key in dataset_obj.meta.video_keys]
+        video_keys = [] if stream_videos else dataset_obj.meta.video_keys
+        video_paths = [dataset_obj.meta.get_video_file_path(episode_id, key) for key in video_keys]
         video_root_here = _dataset_video_root(dataset_namespace, dataset_name)
         videos_info = []
         for video_path in video_paths:
@@ -572,6 +613,26 @@ def run_server(
         video_seek_info = (
             dataset_obj.get_episode_video_seek_info(episode_id) if isinstance(dataset_obj, LanceDataset) else {}
         )
+        if stream_videos:
+            # No MP4 files: the browser pulls one fMP4 segment per GOP on demand.
+            streamer = streamer_for(dataset_obj)
+            for key in dataset_obj.meta.video_keys:
+                cam = key.split(".")[-1]
+                stream = streamer.stream_info(episode_id, cam)
+                # Segment timestamps use the stream's own (integer-tick) frame rate.
+                video_seek_info[key]["fps"] = stream["fps"]
+                route_args = {
+                    "dataset_namespace": dataset_namespace,
+                    "dataset_name": dataset_name,
+                    "episode_id": episode_id,
+                    "cam": cam,
+                    "v": stream["version"],
+                }
+                stream["init_url"] = url_for("video_init_segment", **route_args)
+                stream["segment_url"] = url_for("video_media_segment", gop=0, **route_args).replace(
+                    "/0.m4s", "/{gop}.m4s"
+                )
+                videos_info.append({"url": "", "filename": key, "stream": stream})
 
         videos_info = sort_videos_by_order(videos_info)
 

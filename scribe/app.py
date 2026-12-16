@@ -17,6 +17,7 @@ from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from scribe.data import split_repo_id
 from scribe.routes import run_server
 from scribe.bos_sync import DEFAULT_AUTOSAVE_INTERVAL_S, BosSync, AutoSaver
+from scribe.video_stream import video_mode
 from scribe.bos_discovery import is_remote_uri
 from scribe.lance_backend import LanceDataset, is_lance_root
 from scribe.annotation_store import ANNOTATIONS_DIRNAME
@@ -518,7 +519,8 @@ def main():
             if is_lance_root(root):
                 logging.info("detected lance root at %s; using runtime dir %s", root, runtime_dir)
                 dataset = LanceDataset(repo_id=repo_id, root=root, runtime_dir=runtime_dir)
-                if _env_bool("LANCE_PREENCODE_ALL", False):
+                # Stream mode builds segments on demand; there is nothing to pre-materialize.
+                if _env_bool("LANCE_PREENCODE_ALL", False) and video_mode() == "mp4":
 
                     def _bg_encode():
                         for ep_i in range(dataset.num_episodes):
@@ -537,7 +539,7 @@ def main():
 
                     threading.Thread(target=_bg_encode, daemon=True).start()
                 else:
-                    logging.info("Lance full-dataset video pre-materialization disabled (LANCE_PREENCODE_ALL=false)")
+                    logging.info("Lance full-dataset video pre-materialization disabled")
             else:
                 # LeRobotDataset silently falls back to downloading from the HF Hub
                 # when local metadata is missing; fail fast with a clear message.
