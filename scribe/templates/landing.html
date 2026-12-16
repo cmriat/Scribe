@@ -51,7 +51,7 @@
                         <p class="text-xs text-zinc-500">{{ row.episode_count }} episodes</p>
                         {% endif %}
                     </div>
-                    <a href="{{ row.open_url }}"
+                    <a href="{{ row.open_url }}" target="_blank" rel="noopener"
                        class="px-3 py-1 text-sm rounded bg-emerald-700 hover:bg-emerald-600">Open</a>
                 </li>
                 {% endfor %}
@@ -60,11 +60,22 @@
         {% endif %}
 
         <section>
-            <h2 class="text-sm font-semibold text-zinc-300 uppercase tracking-wider mb-2">
-                BOS datasets ({{ discovered|length }})
-            </h2>
+            <div class="flex items-center justify-between gap-4 mb-2">
+                <h2 class="text-sm font-semibold text-zinc-300 uppercase tracking-wider">
+                    BOS datasets ({{ discovered|length }})
+                </h2>
+                {% if discovered %}
+                <button @click="toggleOrder()"
+                        class="px-2 py-1 text-xs rounded border border-zinc-700 hover:bg-zinc-800"
+                        title="Dataset names start with their date, so name order is date order">
+                    <span x-text="newestFirst ? 'Newest first ↓' : 'Oldest first ↑'"></span>
+                </button>
+                {% endif %}
+            </div>
             {% if discovered %}
-            <ul class="divide-y divide-zinc-800 border border-zinc-800 rounded">
+            <!-- Listed oldest first by the server; reversed in CSS so no re-render is needed. -->
+            <ul class="divide-y divide-zinc-800 border border-zinc-800 rounded"
+                :class="newestFirst && 'flex flex-col-reverse divide-y-reverse'">
                 {% for row in discovered %}
                 <li class="px-4 py-3 flex items-center justify-between gap-4">
                     <div class="min-w-0 flex-1">
@@ -80,7 +91,7 @@
                             <span class="ml-2 text-zinc-600 break-all">{{ row.uri }}</span>
                         </p>
                     </div>
-                    <a href="{{ row.open_url }}"
+                    <a href="{{ row.open_url }}" target="_blank" rel="noopener"
                        class="shrink-0 px-3 py-1 text-sm rounded bg-emerald-700 hover:bg-emerald-600">Open</a>
                 </li>
                 {% endfor %}
@@ -105,7 +116,22 @@
             return {
                 cacheTtl: {{ cache_ttl_s | int }},
                 refreshing: false,
-                init() {},
+                newestFirst: true,
+                init() {
+                    try {
+                        this.newestFirst = localStorage.getItem('scribe.landing.order') !== 'oldest';
+                    } catch (err) {
+                        // Storage blocked (private window etc.): keep the default.
+                    }
+                },
+                toggleOrder() {
+                    this.newestFirst = !this.newestFirst;
+                    try {
+                        localStorage.setItem('scribe.landing.order', this.newestFirst ? 'newest' : 'oldest');
+                    } catch (err) {
+                        // Not remembered across reloads; the toggle still works.
+                    }
+                },
                 async refresh() {
                     if (this.refreshing) return;
                     this.refreshing = true;
