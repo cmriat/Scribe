@@ -8,7 +8,7 @@
 - **标**：Episode 取舍（Keep / Delete）、阶段分段（Segment）、帧级事件（Frame Event），全部写入 sidecar，不改原始数据。
 - **读**：本地目录，或直接从 BOS / S3 对象存储在线浏览，无需整份下载。
 
-当前版本 v0.3.2，变更记录见 [CHANGELOG.md](CHANGELOG.md)，设计细节见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+当前版本 v0.4.0，变更记录见 [CHANGELOG.md](CHANGELOG.md)，设计细节见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 安装
 

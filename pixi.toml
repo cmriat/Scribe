@@ -1,6 +1,6 @@
 [project]
 name = "scribe"
-version = "0.3.2"
+version = "0.4.0"
 description = "LeRobot dataset visualizer & annotator"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
