@@ -445,7 +445,7 @@
                     $refs.btnPause.classList.add('hidden');
                 }"
                     @loadedmetadata="handleVideoLoadedMetadata($event.target)">
-                    <source src="{{ video_info.url }}">
+                    <source {% if video_info.url %}src="{{ video_info.url }}"{% endif %}>
                     Your browser does not support the video tag.
                 </video>
                 <template x-if="gripperInfoForVideo('{{ video_info.filename }}')">
@@ -1454,6 +1454,322 @@
                 return d.toLocaleTimeString();
             } catch (_) {
                 return iso;
+            }
+        }
+
+        // Plays one camera of a Lance episode through Media Source Extensions.
+        // The server exposes each GOP as one fMP4 segment whose first sample is
+        // video frame `gop_starts[g]` at `gop_starts[g] / fps` seconds, so the
+        // player only decides which GOPs to hold around the playhead; frame
+        // timing never depends on what was fetched or in which order.
+        // Instances live outside Alpine state: a reactive proxy around a
+        // SourceBuffer makes its methods throw "Illegal invocation".
+        const gopStreamPlayers = new WeakMap();
+
+        class GopStreamPlayer {
+            static AHEAD_S = 20;        // fetch this far past the playhead
+            static KEEP_BEHIND_S = 30;  // evict what lies further behind ...
+            static KEEP_AHEAD_S = 60;   // ... or further ahead than this
+            static MAX_PARALLEL = 3;
+            static RETRY_MS = 2000;
+            static INIT_ATTEMPTS = 5;
+            static STALL_RETRY_MS = 30000;
+
+            constructor(video, stream) {
+                this.video = video;
+                this.stream = stream;
+                this.fps = Number(stream.fps);
+                this.gopStarts = stream.gop_starts || [];
+                this.frameCount = Number(stream.frame_count || 0);
+                this.inflight = new Map();     // gop -> AbortController
+                this.retryAfter = new Map();   // gop -> earliest retry time (ms)
+                this.shortGops = new Set();    // GOPs holding fewer frames than their slot
+                this.queue = Promise.resolve(); // serialises SourceBuffer operations
+                this.sourceBuffer = null;
+                this.destroyed = false;
+                this.onTick = () => this.pump();
+
+                // ManagedMediaSource is the only MSE flavour on iOS Safari.
+                const MediaSourceImpl = window.MediaSource || window.ManagedMediaSource;
+                if (!MediaSourceImpl) {
+                    throw new Error('This browser has no Media Source Extensions; start Scribe with SCRIBE_VIDEO_MODE=mp4.');
+                }
+                if (!window.MediaSource) {
+                    video.disableRemotePlayback = true;
+                }
+                this.mediaSource = new MediaSourceImpl();
+                this.objectUrl = URL.createObjectURL(this.mediaSource);
+                this.mediaSource.addEventListener('sourceopen', () => {
+                    this.open().catch((error) => this.fail(error));
+                }, { once: true });
+                this.onError = () => this.fail(new Error(video.error?.message || 'media decode error'));
+                video.addEventListener('seeking', this.onTick);
+                video.addEventListener('timeupdate', this.onTick);
+                video.addEventListener('waiting', this.onTick);
+                video.addEventListener('error', this.onError);
+                video.src = this.objectUrl;
+            }
+
+            fail(error, note = '') {
+                if (this.destroyed) {
+                    return;
+                }
+                console.error('video stream failed', error);
+                const fatal = document.getElementById('fatalError');
+                if (fatal) {
+                    fatal.classList.remove('hidden');
+                    fatal.textContent = `Video stream failed: ${error?.message || error}${note}`;
+                    this.shownFailure = fatal.textContent;
+                }
+            }
+
+            // Only hide the banner this camera put up; another camera's failure must stay visible.
+            clearFailure() {
+                const fatal = document.getElementById('fatalError');
+                if (fatal && this.shownFailure && fatal.textContent === this.shownFailure) {
+                    fatal.classList.add('hidden');
+                    fatal.textContent = '';
+                }
+                this.shownFailure = null;
+            }
+
+            // The init segment gates the whole camera, so retry server errors and network
+            // failures (a BOS hiccup is not fatal); a 4xx will not change, so give up at once.
+            async fetchInit() {
+                for (let attempt = 1; ; attempt += 1) {
+                    let retryable = true;
+                    try {
+                        const response = await fetch(this.stream.init_url);
+                        if (!response.ok) {
+                            retryable = response.status >= 500;
+                            throw new Error(`init segment ${response.status}`);
+                        }
+                        const codec = response.headers.get('X-Scribe-Codec');
+                        const data = await response.arrayBuffer();
+                        this.clearFailure();
+                        return { codec, data };
+                    } catch (error) {
+                        if (this.destroyed) {
+                            return null;
+                        }
+                        if (!retryable || attempt >= GopStreamPlayer.INIT_ATTEMPTS) {
+                            this.fail(error);
+                            return null;
+                        }
+                        this.fail(error, ' (retrying)');
+                        await new Promise((resolve) => setTimeout(resolve, GopStreamPlayer.RETRY_MS));
+                    }
+                }
+            }
+
+            async open() {
+                const fetched = await this.fetchInit();
+                if (!fetched || this.destroyed) {
+                    return;
+                }
+                const { codec, data: init } = fetched;
+                this.sourceBuffer = this.mediaSource.addSourceBuffer(`video/mp4; codecs="${codec}"`);
+                this.mediaSource.duration = this.frameCount / this.fps;
+                await this.append(init);
+                this.pump();
+            }
+
+            gopRange(gop) {
+                const end = gop + 1 < this.gopStarts.length ? this.gopStarts[gop + 1] : this.frameCount;
+                return [this.gopStarts[gop] / this.fps, end / this.fps];
+            }
+
+            gopAt(time) {
+                const frame = Math.floor(time * this.fps + 1e-6);
+                let low = 0;
+                let high = this.gopStarts.length - 1;
+                while (low < high) {
+                    const middle = (low + high + 1) >> 1;
+                    if (this.gopStarts[middle] <= frame) {
+                        low = middle;
+                    } else {
+                        high = middle - 1;
+                    }
+                }
+                return low;
+            }
+
+            covers(time) {
+                const ranges = this.sourceBuffer.buffered;
+                for (let i = 0; i < ranges.length; i += 1) {
+                    if (ranges.start(i) <= time && time < ranges.end(i)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // Both the GOP's first and last frame must be present: eviction can cut a GOP at
+            // either end. A short GOP never fills the end of its slot, so its start is enough.
+            isBuffered(gop) {
+                const [start, end] = this.gopRange(gop);
+                const half = 0.5 / this.fps;
+                return this.covers(start + half) && (this.shortGops.has(gop) || this.covers(end - half));
+            }
+
+            // Fetch the GOP under the playhead and those up to AHEAD_S after it.
+            pump() {
+                if (this.destroyed || !this.sourceBuffer || !this.gopStarts.length) {
+                    return;
+                }
+                const time = this.video.currentTime;
+                const first = this.gopAt(time);
+                // A short GOP leaves a hole up to the next GOP's slot, and MSE will not
+                // play or seek across a hole: step over it to the next GOP.
+                if (this.shortGops.has(first) && !this.covers(time)) {
+                    const [, slotEnd] = this.gopRange(first);
+                    if (slotEnd < this.frameCount / this.fps) {
+                        this.video.currentTime = slotEnd + 0.5 / this.fps;
+                        return;
+                    }
+                }
+                const last = this.gopAt(Math.min(time + GopStreamPlayer.AHEAD_S, this.frameCount / this.fps));
+                for (const [gop, controller] of this.inflight) {
+                    if (gop < first || gop > last) {
+                        controller.abort();   // a seek made this request pointless
+                    }
+                }
+                const now = Date.now();
+                for (let gop = first; gop <= last && this.inflight.size < GopStreamPlayer.MAX_PARALLEL; gop += 1) {
+                    if (!this.inflight.has(gop) && !this.isBuffered(gop) && now >= (this.retryAfter.get(gop) || 0)) {
+                        this.load(gop);
+                    }
+                }
+                this.maybeEndOfStream();
+            }
+
+            async load(gop) {
+                const controller = new AbortController();
+                this.inflight.set(gop, controller);
+                try {
+                    const response = await fetch(this.stream.segment_url.replace('{gop}', gop), { signal: controller.signal });
+                    if (!response.ok) {
+                        throw new Error(`segment ${gop}: ${response.status}`);
+                    }
+                    const data = await response.arrayBuffer();
+                    if (controller.signal.aborted) {
+                        return;
+                    }
+                    await this.append(data);
+                    this.retryAfter.delete(gop);
+                    if (!this.isBuffered(gop)) {
+                        // Appended fine yet the slot is not covered: refetching would loop forever.
+                        const [start] = this.gopRange(gop);
+                        if (this.covers(start + 0.5 / this.fps)) {
+                            this.shortGops.add(gop);
+                        } else {
+                            this.retryAfter.set(gop, Date.now() + GopStreamPlayer.STALL_RETRY_MS);
+                        }
+                        console.warn(`video segment ${gop} does not fill its slot`);
+                    }
+                } catch (error) {
+                    if (error?.name !== 'AbortError' && !this.destroyed) {
+                        console.error('video segment failed', error);
+                        this.retryAfter.set(gop, Date.now() + GopStreamPlayer.RETRY_MS);
+                        setTimeout(this.onTick, GopStreamPlayer.RETRY_MS);
+                    }
+                } finally {
+                    this.inflight.delete(gop);
+                    this.pump();
+                }
+            }
+
+            append(data) {
+                const operation = this.queue.then(async () => {
+                    if (!this.destroyed) {
+                        await this.appendWithEviction(data);
+                    }
+                });
+                // One failed append must not reject every operation queued after it.
+                this.queue = operation.catch(() => {});
+                return operation;
+            }
+
+            // When the SourceBuffer is full, drop what lies far from the playhead; if that is
+            // not enough, keep only what playback needs next.
+            async appendWithEviction(data) {
+                const windows = [
+                    [GopStreamPlayer.KEEP_BEHIND_S, GopStreamPlayer.KEEP_AHEAD_S],
+                    [1, GopStreamPlayer.AHEAD_S],
+                ];
+                for (let attempt = 0; ; attempt += 1) {
+                    try {
+                        this.sourceBuffer.appendBuffer(data);
+                        break;
+                    } catch (error) {
+                        if (error?.name !== 'QuotaExceededError' || attempt >= windows.length) {
+                            throw error;
+                        }
+                        await this.evict(...windows[attempt]);
+                    }
+                }
+                await this.updateEnd();
+            }
+
+            updateEnd() {
+                if (!this.sourceBuffer.updating) {
+                    return Promise.resolve();
+                }
+                return new Promise((resolve) => {
+                    this.sourceBuffer.addEventListener('updateend', resolve, { once: true });
+                });
+            }
+
+            // The browser caps how much a SourceBuffer may hold; drop what is far from the playhead.
+            async evict(keepBehind, keepAhead) {
+                const time = this.video.currentTime;
+                const keepFrom = time - keepBehind;
+                const keepTo = time + keepAhead;
+                const ranges = this.sourceBuffer.buffered;
+                const drop = [];
+                for (let i = 0; i < ranges.length; i += 1) {
+                    if (ranges.start(i) < keepFrom) {
+                        drop.push([ranges.start(i), Math.min(ranges.end(i), keepFrom)]);
+                    }
+                    if (ranges.end(i) > keepTo) {
+                        drop.push([Math.max(ranges.start(i), keepTo), ranges.end(i)]);
+                    }
+                }
+                for (const [start, end] of drop) {
+                    if (end > start) {
+                        this.sourceBuffer.remove(start, end);
+                        await this.updateEnd();
+                    }
+                }
+            }
+
+            // Lets the element reach "ended" (and loop) once the tail is in place.
+            maybeEndOfStream() {
+                if (
+                    this.mediaSource.readyState === 'open'
+                    && !this.sourceBuffer.updating
+                    && this.inflight.size === 0
+                    && this.isBuffered(this.gopStarts.length - 1)
+                ) {
+                    this.queue = this.queue.then(() => {
+                        if (!this.destroyed && this.mediaSource.readyState === 'open' && !this.sourceBuffer.updating) {
+                            this.mediaSource.endOfStream();
+                        }
+                    });
+                }
+            }
+
+            destroy() {
+                this.destroyed = true;
+                this.video.removeEventListener('seeking', this.onTick);
+                this.video.removeEventListener('timeupdate', this.onTick);
+                this.video.removeEventListener('waiting', this.onTick);
+                this.video.removeEventListener('error', this.onError);
+                for (const controller of this.inflight.values()) {
+                    controller.abort();
+                }
+                this.video.removeAttribute('src');
+                URL.revokeObjectURL(this.objectUrl);
             }
         }
 
@@ -2579,8 +2895,15 @@
                             const videoKey = String(videoInfo.filename || '');
                             card.dataset.videoKey = videoKey;
                             videoElement.dataset.videoKey = videoKey;
-                            sourceElement.src = videoInfo.url || '';
-                            videoElement.load();
+                            gopStreamPlayers.get(videoElement)?.destroy();
+                            gopStreamPlayers.delete(videoElement);
+                            if (videoInfo.stream) {
+                                sourceElement.removeAttribute('src');
+                                gopStreamPlayers.set(videoElement, new GopStreamPlayer(videoElement, videoInfo.stream));
+                            } else {
+                                sourceElement.src = videoInfo.url || '';
+                                videoElement.load();
+                            }
                         }
                     });
                     return true;
@@ -2856,7 +3179,42 @@
 
                     const initialUrlTime = useUrlTime ? this.parseTimeFromUrl() : null;
 
-                    this.dygraph = new Dygraph(document.getElementById('graph'), this.csvBlobUrl, {
+                    // Series colors and line styles are known from the payload, so they go
+                    // into the constructor: changing them after the first draw would
+                    // render every curve twice.
+                    const colors = [];
+                    let lightness = 30;
+                    for (const column of this.columns) {
+                        // Exactly one color per series, or every later column's colors shift.
+                        const nValues = column.value.length;
+                        for (let index = 0; index < nValues; index += 1) {
+                            const hue = Math.floor((360 * index) / nValues);
+                            colors.push(`hsl(${hue}, 100%, ${lightness}%)`);
+                        }
+                        lightness += 35;
+                    }
+
+                    const headerEnd = csvDataStr.indexOf('\n');
+                    const labels = (headerEnd < 0 ? csvDataStr : csvDataStr.slice(0, headerEnd)).split(',').slice(1);
+                    const series = {};
+                    let labelStartIndex = 0;
+                    for (const column of this.columns) {
+                        const isActionSeries = column.key === 'action' || column.key.endsWith('.action');
+                        const nValues = column.value.length;
+                        if (isActionSeries) {
+                            for (let index = labelStartIndex; index < labelStartIndex + nValues; index++) {
+                                const seriesLabel = labels[index];
+                                if (seriesLabel) {
+                                    series[seriesLabel] = { strokePattern: [8, 4] };
+                                }
+                            }
+                        }
+                        labelStartIndex += nValues;
+                    }
+
+                    const dygraph = new Dygraph(document.getElementById('graph'), this.csvBlobUrl, {
+                                            colors,
+                                            series,
                                             pixelsPerPoint: 0.01,
                                             legend: 'always',
                                             labelsDiv: document.getElementById('labels'),
@@ -2910,36 +3268,6 @@
                                                     this.colors = this.dygraph.getColors();
                                                     this.checked = Array(this.colors.length).fill(true);
 
-                                                    const colors = [];
-                                                    let lightness = 30;
-                                                    for(const column of this.columns){
-                                                        const nValues = column.value.length;
-                                                        const hueStep = Math.max(1, Math.floor(360 / Math.max(1, nValues)));
-                                                        for (let hue = 0; hue < 360; hue += hueStep) {
-                                                            const color = `hsl(${hue}, 100%, ${lightness}%)`;
-                                                            colors.push(color);
-                                                        }
-                                                        lightness += 35;
-                                                    }
-
-                                                    const labels = this.dygraph.getLabels().slice(1);
-                                                    const series = {};
-                                                    let labelStartIndex = 0;
-                                                    for (const column of this.columns) {
-                                                        const isActionSeries = column.key === 'action' || column.key.endsWith('.action');
-                                                        const nValues = column.value.length;
-                                                        if (isActionSeries) {
-                                                            for (let index = labelStartIndex; index < labelStartIndex + nValues; index++) {
-                                                                const seriesLabel = labels[index];
-                                                                if (seriesLabel) {
-                                                                    series[seriesLabel] = { strokePattern: [8, 4] };
-                                                                }
-                                                            }
-                                                        }
-                                                        labelStartIndex += nValues;
-                                                    }
-
-                                                    this.dygraph.updateOptions({ colors, series });
                                                     this.colors = colors;
                                                     this.buildRobotDriverLookup();
 
@@ -2964,6 +3292,10 @@
                                                 this.ensureRobot3DController();
                                             },
                                         });
+                    // Keep the chart out of Alpine's reactivity: through a reactive proxy
+                    // every internal array access of Dygraph pays for a proxy trap.
+                    dygraph.__v_skip = true;
+                    this.dygraph = dygraph;
                 },
 
                 async navigateToEpisode(episodeId, options = {}) {

@@ -25,6 +25,7 @@ import logging
 import threading
 from typing import Optional
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -295,11 +296,124 @@ def invalidate_cache(prefix: Optional[str] = None) -> None:
     _default_cache.invalidate(prefix)
 
 
+# ---------------------------------------------------------------------------
+# Per-dataset metadata (episode count, recorded time), read in the background
+# ---------------------------------------------------------------------------
+
+DURATION_KEY = "video_lance:duration_seconds"
+EPISODE_COUNT_KEY = "video_lance:episode_count"
+_META_WORKERS = 16
+
+
+def read_dataset_meta(uri: str) -> dict:
+    """Episode count and recorded time of one merged dataset.
+
+    ``duration_s`` is the sum over episodes of (last − first timestamp), i.e. how
+    long the operator actually recorded. ``build_training_lance.py`` stamps both
+    values into the schema metadata; datasets built before that are scanned the
+    same way (two columns). Merged rows are anchored to camera frames, so this
+    is within one frame per episode of the raw capture's own duration.
+    """
+    import lance  # deferred: listing alone does not need Lance
+
+    ds = lance.dataset(_to_fsspec_uri(uri))
+    metadata = {
+        (k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
+        for k, v in (ds.schema.metadata or {}).items()
+    }
+    try:
+        return {
+            "episode_count": int(metadata[EPISODE_COUNT_KEY]),
+            "duration_s": float(metadata[DURATION_KEY]),
+        }
+    except (KeyError, ValueError):
+        pass
+    spans = (
+        ds.to_table(columns=["episode_index", "timestamp"])
+        .group_by("episode_index")
+        .aggregate([("timestamp", "min"), ("timestamp", "max")])
+    )
+    duration_s = 0.0
+    for first, last in zip(spans["timestamp_min"].to_pylist(), spans["timestamp_max"].to_pylist(), strict=True):
+        if first is not None and last is not None:
+            duration_s += (last - first).total_seconds()
+    return {"episode_count": spans.num_rows, "duration_s": duration_s}
+
+
+class _DatasetMetaCache:
+    """Reads `read_dataset_meta` for many datasets in parallel, off the request path.
+
+    Results (or the error, so a broken dataset is not retried on every poll)
+    stay until `invalidate`; datasets rarely change after they are built.
+    """
+
+    def __init__(self, workers: int = _META_WORKERS) -> None:
+        self._lock = threading.Lock()
+        self._items: dict[str, dict] = {}
+        self._pending: set[str] = set()
+        self._generation = 0  # bumped by invalidate(); loads started before it are dropped
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="bos-meta")
+
+    def request(self, uris: list[str]) -> None:
+        with self._lock:
+            todo = [u for u in uris if u not in self._items and u not in self._pending]
+            self._pending.update(todo)
+            generation = self._generation
+        for uri in todo:
+            self._pool.submit(self._load, uri, generation)
+
+    def _load(self, uri: str, generation: int) -> None:
+        try:
+            item = read_dataset_meta(uri)
+        except Exception as exc:  # one unreadable dataset must not hide the others
+            logger.warning("dataset meta failed for %s: %s", uri, exc)
+            item = {"error": str(exc)[:200]}
+        with self._lock:
+            if generation != self._generation:
+                return  # read before a refresh; the fresh request has its own load
+            self._items[uri] = item
+            self._pending.discard(uri)
+
+    def snapshot(self, uris: list[str]) -> tuple[dict[str, dict], int]:
+        """(meta known so far for `uris`, how many of them are still loading)."""
+        with self._lock:
+            items = {u: self._items[u] for u in uris if u in self._items}
+            pending = sum(1 for u in uris if u in self._pending)
+        return items, pending
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._items.clear()
+            self._pending.clear()
+
+
+_default_meta_cache = _DatasetMetaCache()
+
+
+def request_dataset_meta(uris: list[str]) -> None:
+    """Start reading meta for any of `uris` not known or loading yet."""
+    _default_meta_cache.request(uris)
+
+
+def dataset_meta_snapshot(uris: list[str]) -> tuple[dict[str, dict], int]:
+    return _default_meta_cache.snapshot(uris)
+
+
+def invalidate_dataset_meta() -> None:
+    """Forget all dataset meta. Wired to the refresh button with the listing."""
+    _default_meta_cache.invalidate()
+
+
 __all__ = [
     "BosDatasetEntry",
     "DEFAULT_CACHE_TTL_S",
+    "dataset_meta_snapshot",
     "invalidate_cache",
+    "invalidate_dataset_meta",
     "is_remote_uri",
     "list_bos_datasets",
     "list_bos_datasets_cached",
+    "read_dataset_meta",
+    "request_dataset_meta",
 ]

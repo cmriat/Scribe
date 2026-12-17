@@ -6,13 +6,25 @@ and starts the development server.
 """
 
 import os
+import gzip
 import logging
 import threading
 from pathlib import Path
 from datetime import datetime, timezone
 from threading import Lock
 
-from flask import Flask, abort, jsonify, request, url_for, redirect, make_response, render_template, send_from_directory
+from flask import (
+    Flask,
+    Response,
+    abort,
+    jsonify,
+    request,
+    url_for,
+    redirect,
+    make_response,
+    render_template,
+    send_from_directory,
+)
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 from scribe.data import (
@@ -23,9 +35,13 @@ from scribe.data import (
     get_episode_frame_count,
 )
 from scribe.bos_sync import BosSync, AutoSaver
+from scribe.video_stream import video_mode, streamer_for
 from scribe.bos_discovery import (
     DEFAULT_CACHE_TTL_S,
     invalidate_cache as bos_discovery_invalidate_cache,
+    request_dataset_meta,
+    dataset_meta_snapshot,
+    invalidate_dataset_meta,
     list_bos_datasets_cached,
 )
 from scribe.lance_backend import LanceDataset
@@ -206,6 +222,12 @@ def _build_annotation_response_context(
 # ---------------------------------------------------------------------------
 
 
+def _collection_day(name: str) -> str:
+    """Collection date of a dataset (names start with YYYYMMDD), or "" when it has none."""
+    head = name[:8]
+    return head if head.isdigit() and len(name) > 8 and not name[8].isdigit() else ""
+
+
 def _resolve_dataset(ns: str, name: str, registry: DatasetRegistry):
     """Return the registered dataset for the (ns, name) URL pair, or abort 404."""
     try:
@@ -330,9 +352,9 @@ def run_server(
         """Landing mode: make deep links work without visiting ``/`` first.
 
         Remote datasets are only registered when the landing page renders, so
-        a bookmarked episode URL after a restart would miss the registry and
-        fall through to the HF Hub lookup. Register on demand instead, and 404
-        if the prefix really doesn't contain the dataset.
+        a bookmarked episode URL after a restart would miss the registry.
+        Register on demand instead, and 404 if the prefix really doesn't
+        contain the dataset.
         """
         view_args = request.view_args or {}
         ns, name = view_args.get("dataset_namespace"), view_args.get("dataset_name")
@@ -342,12 +364,62 @@ def run_server(
         if not registry.has(ns, name):
             abort(404)
 
+    @app.after_request
+    def _gzip_large_text(response):
+        """Gzip episode pages / JSON (8-20 MB of CSV text, ~3.7x smaller).
+
+        Level 1: ~160 ms for 18 MB; higher levels cost 2-5x more for ~20%
+        extra. Videos (send_from_directory → direct_passthrough) are skipped.
+        """
+        if (
+            response.status_code != 200
+            or response.direct_passthrough
+            or response.mimetype not in ("application/json", "text/html")
+            or "Content-Encoding" in response.headers
+            or "gzip" not in request.headers.get("Accept-Encoding", "")
+        ):
+            return response
+        data = response.get_data()
+        if len(data) < 64 * 1024:
+            return response
+        response.set_data(gzip.compress(data, compresslevel=1))
+        response.headers["Content-Encoding"] = "gzip"
+        response.vary.add("Accept-Encoding")
+        return response
+
     @app.route("/local_videos/<string:dataset_namespace>/<string:dataset_name>/<path:video_rel_path>")
     def local_video_file(dataset_namespace: str, dataset_name: str, video_rel_path: str):
         video_root = _dataset_video_root(dataset_namespace, dataset_name)
         if video_root is None:
             abort(404)
         return send_from_directory(video_root.as_posix(), video_rel_path, conditional=True)
+
+    def _video_segment_response(dataset_namespace: str, dataset_name: str, build) -> Response:
+        dataset_obj = _resolve_dataset(dataset_namespace, dataset_name, registry)
+        if not isinstance(dataset_obj, LanceDataset):
+            abort(404)
+        try:
+            data, codec = build(streamer_for(dataset_obj))
+        except KeyError:
+            abort(404)
+        response = Response(data, mimetype="video/mp4")
+        # URLs carry the dataset + policy version, so the bytes behind one never change.
+        response.headers["Cache-Control"] = "private, max-age=86400, immutable"
+        if codec:
+            response.headers["X-Scribe-Codec"] = codec
+        return response
+
+    @app.route("/<string:dataset_namespace>/<string:dataset_name>/video/<int:episode_id>/<string:cam>/init.mp4")
+    def video_init_segment(dataset_namespace: str, dataset_name: str, episode_id: int, cam: str):
+        return _video_segment_response(
+            dataset_namespace, dataset_name, lambda streamer: streamer.init_segment(episode_id, cam)
+        )
+
+    @app.route("/<string:dataset_namespace>/<string:dataset_name>/video/<int:episode_id>/<string:cam>/<int:gop>.m4s")
+    def video_media_segment(dataset_namespace: str, dataset_name: str, episode_id: int, cam: str, gop: int):
+        return _video_segment_response(
+            dataset_namespace, dataset_name, lambda streamer: (streamer.media_segment(episode_id, cam, gop), None)
+        )
 
     @app.route("/")
     def homepage():
@@ -361,6 +433,8 @@ def run_server(
                     "landing.html",
                     bos_prefix=bos_prefix,
                     discovered=[],
+                    days=[],
+                    dataset_meta={},
                     pinned=[],
                     error=str(exc),
                     cache_ttl_s=cache_ttl_s,
@@ -371,8 +445,11 @@ def run_server(
             # same `(ns, name)`.
             view_rows = []
             for entry, remote in zip(discovered, registered, strict=True):
+                day = _collection_day(entry.name)
                 view_rows.append(
                     {
+                        "day": day,
+                        "day_label": f"{day[:4]}-{day[4:6]}-{day[6:]}" if day else "No date",
                         "display_name": entry.name,
                         "ns": remote.ns,
                         "name": remote.name,
@@ -385,6 +462,17 @@ def run_server(
                             dataset_name=remote.name,
                         ),
                     }
+                )
+            # Episode count + recorded time need one Lance open per dataset: read
+            # them in the background and let the page poll for them.
+            merged_uris = [row["uri"] for row in view_rows if row["form"] == "merged"]
+            request_dataset_meta(merged_uris)
+            dataset_meta, _pending = dataset_meta_snapshot(merged_uris)
+            # Days in server (ascending) order; rows keep their name order inside a day.
+            days: dict[str, dict] = {}
+            for row in view_rows:
+                days.setdefault(row["day"], {"day": row["day"], "label": row["day_label"], "rows": []})["rows"].append(
+                    row
                 )
             pinned_rows = [
                 {
@@ -404,6 +492,8 @@ def run_server(
                 "landing.html",
                 bos_prefix=bos_prefix,
                 discovered=view_rows,
+                days=sorted(days.values(), key=lambda d: d["day"]),
+                dataset_meta=dataset_meta,
                 pinned=pinned_rows,
                 error=None,
                 cache_ttl_s=cache_ttl_s,
@@ -441,7 +531,18 @@ def run_server(
         if not landing_mode:
             return jsonify({"error": "BOS landing not configured"}), 400
         bos_discovery_invalidate_cache(bos_prefix)
+        invalidate_dataset_meta()
         return jsonify({"ok": True})
+
+    @app.route("/api/bos/dataset-meta", methods=["GET"])
+    def bos_dataset_meta():
+        """Meta read so far for the listed merged datasets; the landing page polls this."""
+        if not landing_mode:
+            return jsonify({"error": "BOS landing not configured"}), 400
+        uris = [entry.uri for entry in list_bos_datasets_cached(bos_prefix) if entry.form == "merged"]
+        request_dataset_meta(uris)
+        items, pending = dataset_meta_snapshot(uris)
+        return jsonify({"items": items, "pending": pending})
 
     @app.route("/<string:dataset_namespace>/<string:dataset_name>/api/sync-now", methods=["POST"])
     def sync_dataset_now(dataset_namespace, dataset_name):
@@ -476,7 +577,8 @@ def run_server(
         curation_context = _build_episode_curation_context(annotation_context)
         current_preload_thread = None
         current_preload_errors: list[Exception] = []
-        if isinstance(dataset_obj, LanceDataset):
+        stream_videos = isinstance(dataset_obj, LanceDataset) and video_mode() == "stream"
+        if isinstance(dataset_obj, LanceDataset) and not stream_videos:
             # Start materialization while building the CSV/metadata payload.
             def _preload_current_episode() -> None:
                 try:
@@ -518,7 +620,8 @@ def run_server(
                     target=_preload_next_episode,
                     daemon=True,
                 ).start()
-        video_paths = [dataset_obj.meta.get_video_file_path(episode_id, key) for key in dataset_obj.meta.video_keys]
+        video_keys = [] if stream_videos else dataset_obj.meta.video_keys
+        video_paths = [dataset_obj.meta.get_video_file_path(episode_id, key) for key in video_keys]
         video_root_here = _dataset_video_root(dataset_namespace, dataset_name)
         videos_info = []
         for video_path in video_paths:
@@ -548,6 +651,26 @@ def run_server(
         video_seek_info = (
             dataset_obj.get_episode_video_seek_info(episode_id) if isinstance(dataset_obj, LanceDataset) else {}
         )
+        if stream_videos:
+            # No MP4 files: the browser pulls one fMP4 segment per GOP on demand.
+            streamer = streamer_for(dataset_obj)
+            for key in dataset_obj.meta.video_keys:
+                cam = key.split(".")[-1]
+                stream = streamer.stream_info(episode_id, cam)
+                # Segment timestamps use the stream's own (integer-tick) frame rate.
+                video_seek_info[key]["fps"] = stream["fps"]
+                route_args = {
+                    "dataset_namespace": dataset_namespace,
+                    "dataset_name": dataset_name,
+                    "episode_id": episode_id,
+                    "cam": cam,
+                    "v": stream["version"],
+                }
+                stream["init_url"] = url_for("video_init_segment", **route_args)
+                stream["segment_url"] = url_for("video_media_segment", gop=0, **route_args).replace(
+                    "/0.m4s", "/{gop}.m4s"
+                )
+                videos_info.append({"url": "", "filename": key, "stream": stream})
 
         videos_info = sort_videos_by_order(videos_info)
 

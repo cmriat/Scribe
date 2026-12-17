@@ -33,9 +33,16 @@ LANCE_VIDEO_WORKERS="${LANCE_VIDEO_WORKERS:-3}"
 #              failure. ~7-20× smaller MP4s when source was recorded with
 #              `speed-preset=ultrafast`. Recommended for HIL data review.
 LANCE_VIDEO_POLICY="${LANCE_VIDEO_POLICY:-reencode}"
+# 视频下发方式：
+#   stream (默认) — 按 GOP 分段按需下发，打开 episode 不用等整集视频生成。
+#   mp4           — 旧方式：先生成整集 MP4 再打开（LANCE_PREENCODE_ALL / PRELOAD_NEXT / VIDEO_WORKERS 只对它生效）。
+SCRIBE_VIDEO_MODE="${SCRIBE_VIDEO_MODE:-stream}"
+# stream + reencode 的分段磁盘缓存上限 (GB)，超出后自动删除最久未用的分段。
+SCRIBE_SEGMENT_CACHE_GB="${SCRIBE_SEGMENT_CACHE_GB:-20}"
 
 mkdir -p "${OUTPUT_DIR}" "${HF_DATASETS_CACHE}"
 export HF_HOME HF_DATASETS_CACHE LANCE_PREENCODE_ALL LANCE_PRELOAD_NEXT LANCE_VIDEO_WORKERS LANCE_VIDEO_POLICY
+export SCRIBE_VIDEO_MODE SCRIBE_SEGMENT_CACHE_GB
 export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 cd "${PROJECT_ROOT}"
@@ -51,6 +58,7 @@ echo "[run.sh] repo-id : ${REPO_ID}"
 echo "[run.sh] serving : http://${HOST}:${PORT}/"
 echo "[run.sh] arm3d   : ${ARM3D}"
 echo "[run.sh] lance   : preencode_all=${LANCE_PREENCODE_ALL}, preload_next=${LANCE_PRELOAD_NEXT}, video_workers=${LANCE_VIDEO_WORKERS}, video_policy=${LANCE_VIDEO_POLICY}"
+echo "[run.sh] video      : mode=${SCRIBE_VIDEO_MODE}, segment_cache=${SCRIBE_SEGMENT_CACHE_GB}GB"
 
 exec "${PY}" -m scribe \
       --root "${DATASET_ROOT}" \

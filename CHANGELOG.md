@@ -2,6 +2,41 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [0.4.0] - 2026-12-14
+
+### Changed
+
+- **视频改为按 GOP 分段按需下发**（`SCRIBE_VIDEO_MODE=stream`，默认）：每个 GOP 作为一个 fMP4 分段，浏览器经 Media Source Extensions 按播放位置拉取，不再等整集 MP4 生成。约 3 分钟的 episode（20 核配额，`reencode`）冷打开 30 s → 约 2.2 s（本地与 BOS 相近；分段已缓存时 1.5 s），任意 seek 0.2–0.8 s。帧映射不变，时间戳直接由帧号计算；浏览器画面与源 GOP 的逐帧像素比对通过。旧方式保留为 `SCRIBE_VIDEO_MODE=mp4`。
+- `reencode` 的分段缓存有容量上限（`SCRIBE_SEGMENT_CACHE_GB`，默认 20），超出自动删最久未用的；`copy` 不落盘。旧的 `lance_runtime/videos/` 整集缓存在 `stream` 模式下不再使用，可手动删除。
+
+### Performance
+
+- 曲线首屏绘制 3.6 s → 0.15 s，切换 episode 6.9 s → 1.2 s：Dygraph 实例不再进入 Alpine 响应式代理；颜色与线型在构造时传入，不再画两遍。
+
+### Security
+
+- 仓库里不再出现真实 BOS 桶路径、endpoint 和区域：`run_bos.sh` 从本地 `.secrets/bos_credentials.env`（或 shell）读取 `BOS_PREFIX`、`AWS_ENDPOINT_URL`、`AWS_DEFAULT_REGION`，缺任何一项直接报错。**升级后需在凭据文件里补这三行**（格式见 README）。
+
+### Added
+
+- `tests/` 与 `pixi run test`（并入 `pixi run check`）：fMP4 封装、行→帧映射、分段缓存的单元测试。
+- BOS 首页按采集日（数据集名的 YYYYMMDD）分组，每天可单独折叠，另有全部展开 / 全部折叠；折叠状态和"最新在前 / 最早在前"（默认最新在前）都记在浏览器里。Open 在新标签页打开。
+- BOS 首页在 Open 右侧显示每个 merged 数据集的实际时长与集数（各集首末时间戳之差之和），后台读取，不拖慢首页。
+
+## [0.3.2] - 2026-11-26
+
+### Performance
+
+实测见 ARCHITECTURE.md §3。BOS 上的长 episode 首次打开从 ~49 s 降到 ~6 s；本地短 episode 从 ~5 s 降到 ~1.3 s。
+
+- GOP blob 有上限地并行预读后按序写入 ffmpeg（BOS 读取 100 MB/s → 1.5 GB/s），仍保持流式、不整集进内存。
+- `reencode` 按 GOP 切段并行编码后无损拼接，preset 由 `fast` 改为 `veryfast`（同 CRF，PSNR 差 0.4 dB，体积不变）；全帧比对确认与源逐帧对齐。
+- 帧数校验由 `ffprobe -count_frames`（整片解码，10–17 s）改为 `-count_packets`（0.1 s），结果一致。
+- 打开数据集 2.5 s → 0.3–0.5 s：分辨率读 schema 元数据，不再下载 GOP 探测；首尾行一次 `take`；BOS 根目录直接尝试打开，不再用 fsspec 探测 `_versions`。
+- episode 页面与 JSON 响应 gzip 压缩（18 MB → 5 MB，耗时 ~160 ms）。
+
+已有视频缓存继续有效，无需清理。
+
 ## [0.3.1] - 2026-11-26
 
 ### Fixed

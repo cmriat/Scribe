@@ -1,6 +1,6 @@
 [project]
 name = "scribe"
-version = "0.3.1"
+version = "0.4.0"
 description = "LeRobot dataset visualizer & annotator"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
@@ -69,5 +69,7 @@ lint-fix = "ruff check scribe/ --fix"
 format = "ruff format scribe/"
 format-check = "ruff format --check scribe/"
 syntax = "python -m py_compile scribe/app.py && python -m py_compile scribe/routes.py && python -m py_compile scribe/data.py && python -m py_compile scribe/annotation_store.py && python -m py_compile scribe/export.py && echo 'Syntax OK'"
-# 一键全量检查：lint + format-check + syntax
-check = { depends-on = ["lint", "format-check", "syntax"] }
+# 单元测试：fMP4 封装、行→帧映射、分段缓存（不需要数据集）
+test = "python -m unittest discover -s tests -t ."
+# 一键全量检查：lint + format-check + syntax + test
+check = { depends-on = ["lint", "format-check", "syntax", "test"] }
