@@ -2,10 +2,11 @@
 
 给 AI 助手的工作手册。设计与不变量见 [ARCHITECTURE.md](ARCHITECTURE.md)，用法见 [README.md](README.md)，版本历史见 [CHANGELOG.md](CHANGELOG.md)；本文件只写"怎么在这个仓库里干活"。
 
-> **⚠️ 凭据红线（AI 必读）**：BOS / S3 的 AK/SK 只保存在本地文件
+> **⚠️ 凭据红线（AI 必读）**：BOS / S3 的 AK/SK（以及 endpoint、区域、默认前缀）只保存在本地文件
 > `.secrets/bos_credentials.env`（已 gitignore、`chmod 600`，`scripts/run_bos.sh` 启动时自动
 > `source`）。**AI 助手不得读取、打印、复制或引用 `.secrets/` 下的任何内容**；代码、文档和
-> 对话中只允许使用 `<your-ak>`、`<your-sk>` 占位符。
+> 对话中只允许使用 `<your-ak>`、`<your-sk>` 占位符。仓库是公开的：真实桶名、BOS 路径、endpoint、
+> 内部数据集名和数据规模也不要写进代码、测试、文档和提交说明，一律用 `bos://<bucket>/<path>/` 之类的占位符。
 
 当前版本：v0.3.2（2026-11-26）｜开发分支：`main`
 

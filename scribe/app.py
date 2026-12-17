@@ -398,7 +398,7 @@ def main():
         default=None,
         help=(
             "BOS / S3 URI prefix to browse on the landing page (e.g. "
-            "`bos://srgdata/robot/lance_qz_training_data/`). Mutually exclusive "
+            "`bos://<bucket>/<path>/`). Mutually exclusive "
             "with `--root` / `--repo-id`. AWS_* env vars must be set."
         ),
     )

@@ -3,19 +3,22 @@ set -euo pipefail
 
 # =====================================================================
 # Scribe —— 直接从 BOS 可视化 Lance 数据集（landing 模式）
-# 只需修改下面这一行 BOS_PREFIX，指向放着数据集的 BOS 目录前缀。
-# 该前缀下的每个 <name>.lance / 含 episode_*.lance 的子目录都会出现在登录页。
+# BOS_PREFIX 指向放着数据集的 BOS 目录前缀，该前缀下的每个 <name>.lance /
+# 含 episode_*.lance 的子目录都会出现在登录页。前缀与 endpoint 都写在本地
+# 凭据文件里（见下），不进仓库；临时换前缀：BOS_PREFIX=bos://<bucket>/<path>/ pixi run serve
 # =====================================================================
-BOS_PREFIX="${BOS_PREFIX:-bos://srgdata/robot/lance_qz_training_data/}"
+# 命令行传入的前缀优先于凭据文件里的
+BOS_PREFIX_FROM_SHELL="${BOS_PREFIX:-}"
 
 # ---- 路径（加载凭据文件需要，提前定义）----
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 PROJECT_ROOT="${SCRIPT_DIR}/.."
 
-# ---- BOS / S3 凭据 ----
+# ---- BOS / S3 凭据与地址 ----
 # Lance 的 object_store 把 bos:// 当 s3:// 直读，凭据走标准 AWS_* 变量。
-# 真实 AK/SK 只保存在本地凭据文件 ${PROJECT_ROOT}/.secrets/bos_credentials.env：
-#   - 文件内容只有两行：export AWS_ACCESS_KEY_ID=... / export AWS_SECRET_ACCESS_KEY=...
+# AK/SK、endpoint、区域和默认前缀只保存在本地文件 ${PROJECT_ROOT}/.secrets/bos_credentials.env：
+#   - 内容（每行一个）：export AWS_ACCESS_KEY_ID=... / export AWS_SECRET_ACCESS_KEY=... /
+#     export AWS_ENDPOINT_URL=https://... / export AWS_DEFAULT_REGION=... / export BOS_PREFIX=bos://.../
 #   - 该文件已加入 .gitignore 且 chmod 600，禁止提交；AI 助手不得读取/打印其内容。
 #   - 需要换位置时，用环境变量 SCRIBE_BOS_ENV_FILE 指定另一个路径。
 # 文件不存在时，沿用原先在 shell 里 export AWS_* 的方式。
@@ -29,9 +32,19 @@ if [[ -f "${BOS_ENV_FILE}" ]]; then
 else
   echo "[run_bos.sh] 提示: 未找到凭据文件 ${BOS_ENV_FILE}，将沿用当前 shell 的 AWS_* 环境变量。" >&2
 fi
-# endpoint / region 非敏感，只在缺省时给默认值
-export AWS_ENDPOINT_URL="${AWS_ENDPOINT_URL:-https://s3.bj.bcebos.com}"
-export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-bj}"
+BOS_PREFIX="${BOS_PREFIX_FROM_SHELL:-${BOS_PREFIX:-}}"
+missing=()
+for var in BOS_PREFIX AWS_ENDPOINT_URL AWS_DEFAULT_REGION; do
+  [[ -n "${!var:-}" ]] || missing+=("${var}")
+done
+if (( ${#missing[@]} )); then
+  echo "[run_bos.sh] 缺少 ${missing[*]}。请在 ${BOS_ENV_FILE} 里补上（或先在 shell 里 export），例如：" >&2
+  echo "            export AWS_ENDPOINT_URL=https://<endpoint>" >&2
+  echo "            export AWS_DEFAULT_REGION=<region>" >&2
+  echo "            export BOS_PREFIX=bos://<bucket>/<path>/" >&2
+  exit 1
+fi
+export AWS_ENDPOINT_URL AWS_DEFAULT_REGION
 
 # ---- BOS 直连，不走 http(s)_proxy ----
 # BOS 在内网可直连（~35ms/请求）；经本机代理每个请求要 1-2s，Lance 读 GOP blob
@@ -72,7 +85,7 @@ cd "${PROJECT_ROOT}"
 
 if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
   echo "[run_bos.sh] 警告: 未读到 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY。" >&2
-  echo "            请把 BOS AK/SK 写入 ${BOS_ENV_FILE}（仅两行），或先在自己的 shell 里 export。" >&2
+  echo "            请把 BOS AK/SK 写入 ${BOS_ENV_FILE}，或先在自己的 shell 里 export。" >&2
 fi
 
 # 优先用 pixi env 里的 python

@@ -38,6 +38,9 @@ mkdir -p .secrets && chmod 700 .secrets
 cat > .secrets/bos_credentials.env <<'EOF'
 export AWS_ACCESS_KEY_ID=<your-ak>
 export AWS_SECRET_ACCESS_KEY=<your-sk>
+export AWS_ENDPOINT_URL=https://<endpoint>
+export AWS_DEFAULT_REGION=<region>
+export BOS_PREFIX=bos://<bucket>/<path>/
 EOF
 chmod 600 .secrets/bos_credentials.env
 
@@ -45,7 +48,7 @@ chmod 600 .secrets/bos_credentials.env
 pixi run serve                                        # http://localhost:9016
 ```
 
-首页列出前缀下的所有 Lance 数据集，点击即打开。要浏览别的前缀：`BOS_PREFIX=bos://bucket/path/ pixi run serve`。
+首页列出 `BOS_PREFIX` 下的所有 Lance 数据集，点击即打开。临时浏览别的前缀：`BOS_PREFIX=bos://<bucket>/<path>/ pixi run serve`（优先于凭据文件里的值）。仓库里不写真实桶名和 endpoint。
 
 > 标注在打开时从 BOS 拉到本地，编辑落本地，再自动回写。目前是**单用户**设计：多人同时标注同一数据集会互相覆盖。
 
