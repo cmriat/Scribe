@@ -35,12 +35,32 @@ import pandas as pd
 
 try:
     import lance
+    import lance.blob as _lance_blob
 except ImportError as err:  # pragma: no cover
     raise ImportError(
         "lance is required for the lance backend. "
         "Install the pre-built wheel from airbot_play_ws/third_party/ or run "
         "`bash scripts/install_pylance.sh` there."
     ) from err
+
+# Compatibility shim: datasets written by fecet/lance (5.0.0b2) store an extra
+# 5th field `ref_id: uint32` inside `lance.blob.v2` storage struct. Upstream
+# pylance (>= 6.x / 15.x on macOS/Linux) reads those blobs natively in Rust,
+# but its Python BlobType validator rejects 5-field structs. Accept the 5th
+# `ref_id` field cleanly so Scribe works with upstream pylance on macOS too.
+if hasattr(_lance_blob, "BlobType") and hasattr(_lance_blob.BlobType, "_validate_storage_type"):
+    _orig_validate_blob = _lance_blob.BlobType._validate_storage_type
+
+    def _compat_validate_blob(storage_type):
+        try:
+            _orig_validate_blob(storage_type)
+        except TypeError:
+            fields = list(storage_type)
+            if len(fields) == 5 and [f.name for f in fields[:4]] == ["data", "uri", "position", "size"] and fields[4].name == "ref_id":
+                return
+            raise
+
+    _lance_blob.BlobType._validate_storage_type = staticmethod(_compat_validate_blob)
 
 
 logger = logging.getLogger(__name__)
@@ -760,6 +780,29 @@ def _arm_joint_names_14() -> list[str]:
     return names
 
 
+def _arm_joint_names_for_dim(dim: int, raw_names: list[str] | None = None) -> list[str]:
+    """Build clean unique short joint names for any dual-arm / generic robot dimension."""
+    if dim == 14:
+        return _arm_joint_names_14()
+    if dim == 16:
+        names: list[str] = []
+        for arm in ("left", "right"):
+            names.extend(f"{arm}_joint{i}" for i in range(1, 8))
+            names.append(f"{arm}_gripper")
+        return names
+    if raw_names and len(raw_names) == dim:
+        used: set[str] = set()
+        out: list[str] = []
+        for idx, raw in enumerate(raw_names):
+            cand = str(raw).strip().replace("/", "_") or f"joint_{idx}"
+            if cand in used:
+                cand = f"{cand}_{idx}"
+            used.add(cand)
+            out.append(cand)
+        return out
+    return [f"joint_{i}" for i in range(dim)]
+
+
 def _probe_h264_wh(h264_bytes: bytes) -> tuple[int, int] | None:
     """Run ffprobe on piped H264 bytes, return (width, height)."""
     try:
@@ -1010,10 +1053,14 @@ class LanceDataset:
         self._cam_fps = float(round(probe.camera_fps(first_cam), 3))
         self._cam_wh = probe.camera_resolution(first_cam)
 
-        # Joint names by position: 0..5 = {arm}_joint1..6, 6 = {arm}_gripper, same for right.
-        # We don't rely on schema_meta names because they repeat between arms.
-        self._slave_joint_short = _arm_joint_names_14()
-        self._master_joint_short = _arm_joint_names_14()
+        # Detect joint vector dimensions dynamically (supports 14-dim Airbot, 16-dim Marvin Pro, etc.).
+        raw_master_names, raw_slave_names = probe.joint_names
+        first_slave, _ = probe._first_last("slave_position")
+        first_master, _ = probe._first_last("master_position")
+        self._slave_dim = len(first_slave) if first_slave is not None else (len(raw_slave_names) or 14)
+        self._master_dim = len(first_master) if first_master is not None else (len(raw_master_names) or self._slave_dim)
+        self._slave_joint_short = _arm_joint_names_for_dim(self._slave_dim, raw_slave_names)
+        self._master_joint_short = _arm_joint_names_for_dim(self._master_dim, raw_master_names)
 
         self._features = self._build_features()
         self._episode_meta = [
@@ -1073,17 +1120,78 @@ class LanceDataset:
     def hf_dataset(self) -> _LanceHFShim:
         return _LanceHFShim(self)
 
+    @staticmethod
+    def _probe_mp4_fps(mp4_path: Path) -> float | None:
+        """Probe the actual muxed frame rate of a materialized MP4.
+
+        When `-c:v copy` remuxes raw H.264 whose SPS VUI carries a fixed tick
+        rate (e.g. 30/1), ffmpeg uses the VUI rate instead of `-framerate`,
+        so seeking by empirical Lance camera_fps (e.g. 29.31) drifts linearly
+        away from the true frame PTS. Returning the MP4's actual avg_frame_rate
+        guarantees `frame_id / fps == pts_time` to sub-millisecond accuracy.
+        """
+        if not mp4_path.exists() or mp4_path.stat().st_size == 0:
+            return None
+        try:
+            r = subprocess.run(
+                [
+                    FFPROBE_BIN,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=avg_frame_rate,nb_frames,duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=0",
+                    str(mp4_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if r.returncode != 0:
+                return None
+            kv = {}
+            for line in r.stdout.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    kv[k.strip()] = v.strip()
+            afr = kv.get("avg_frame_rate", "")
+            if "/" in afr:
+                num, den = afr.split("/", 1)
+                num_f, den_f = float(num), float(den)
+                if num_f > 0 and den_f > 0:
+                    return num_f / den_f
+            nb = float(kv.get("nb_frames", "0"))
+            dur = float(kv.get("duration", "0"))
+            if nb > 0 and dur > 0:
+                return nb / dur
+        except Exception:
+            return None
+        return None
+
     def get_episode_video_seek_info(self, episode_index: int) -> dict[str, dict[str, object]]:
         """Return per-camera MP4 frame-index arrays and fps for precise browser seeks."""
         ep_idx = int(episode_index)
         ep = self._episodes[ep_idx]
         if not ep.cameras:
             return {}
+        if not hasattr(self, "_mp4_fps_cache"):
+            self._mp4_fps_cache: dict[tuple[int, str], float] = {}
         out: dict[str, dict[str, object]] = {}
         for cam in ep.cameras:
             frame_indices = ep.video_frame_indices_for_rows(cam)
+            cache_key = (ep_idx, cam)
+            fps = self._mp4_fps_cache.get(cache_key)
+            if fps is None:
+                mp4_path = self._video_path(ep_idx, cam)
+                probed = self._probe_mp4_fps(mp4_path)
+                fps = probed if (probed is not None and probed > 0) else float(ep.camera_fps(cam))
+                if probed is not None and probed > 0:
+                    self._mp4_fps_cache[cache_key] = fps
             out[f"observation.images.{cam}"] = {
-                "fps": float(ep.camera_fps(cam)),
+                "fps": float(fps),
                 "video_frame_indices": frame_indices.tolist(),
             }
         return out
@@ -1490,32 +1598,32 @@ class LanceDataset:
         features: dict[str, dict] = {
             "observation.state": {
                 "dtype": "float32",
-                "shape": (14,),
+                "shape": (self._slave_dim,),
                 "names": list(self._slave_joint_short),
             },
             "action": {
                 "dtype": "float32",
-                "shape": (14,),
+                "shape": (self._master_dim,),
                 "names": list(self._master_joint_short),
             },
             "observation.velocity": {
                 "dtype": "float32",
-                "shape": (14,),
+                "shape": (self._slave_dim,),
                 "names": list(self._slave_joint_short),
             },
             "observation.effort": {
                 "dtype": "float32",
-                "shape": (14,),
+                "shape": (self._slave_dim,),
                 "names": list(self._slave_joint_short),
             },
             "action.velocity": {
                 "dtype": "float32",
-                "shape": (14,),
+                "shape": (self._master_dim,),
                 "names": list(self._master_joint_short),
             },
             "action.effort": {
                 "dtype": "float32",
-                "shape": (14,),
+                "shape": (self._master_dim,),
                 "names": list(self._master_joint_short),
             },
             "timestamp": {"dtype": "float32", "shape": (1,), "names": None},

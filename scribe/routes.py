@@ -13,7 +13,11 @@ from datetime import datetime, timezone
 from threading import Lock
 
 from flask import Flask, abort, jsonify, request, url_for, redirect, make_response, render_template, send_from_directory
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
+try:
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+except ImportError:
+    class LeRobotDataset:  # type: ignore[no-redef]
+        pass
 
 from scribe.data import (
     split_repo_id,

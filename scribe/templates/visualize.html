@@ -487,7 +487,7 @@
             <div class="rounded-xl border border-zinc-700 bg-zinc-900 overflow-hidden">
                 <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-zinc-700 bg-zinc-800">
                     <div class="flex items-center gap-2">
-                        <p class="text-sm font-mono font-semibold">🦾 SBS1 Dual Arm</p>
+                        <p class="text-sm font-mono font-semibold" x-text="`🦾 ${robotConfig.display_name || 'SBS1 Dual Arm'}`">🦾 SBS1 Dual Arm</p>
                         <button
                             @click="setRobotPanelVisible(!showRobotPanel)"
                             class="inline-flex items-center gap-1.5 px-2 py-1 rounded-full border border-zinc-700 text-[11px] font-mono transition-colors"
@@ -528,7 +528,19 @@
         <!-- observation & action graph  -->
         <div x-show="showRobotInfo" class="grid grid-cols-1 xl:grid-cols-5 gap-4 mb-4 w-full items-start">
             <div class="xl:col-span-3 min-w-0">
-                <div id="graph" class="w-full h-[380px]" @mouseleave="handleGraphMouseLeave()">
+                <div class="relative w-full h-[380px]">
+                    <div id="graph" class="w-full h-[380px]" @mouseleave="handleGraphMouseLeave()">
+                    </div>
+                    <div
+                        x-ref="graphPlayhead"
+                        class="pointer-events-none absolute top-0 left-0 hidden z-20"
+                        style="width:2px; background:rgba(250, 204, 21, 0.95); box-shadow:0 0 6px rgba(250, 204, 21, 0.75);"
+                    >
+                        <span
+                            x-ref="graphPlayheadLabel"
+                            class="absolute -top-5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-amber-400 text-black text-[10px] font-mono font-bold whitespace-nowrap shadow"
+                        ></span>
+                    </div>
                 </div>
                 <div class="flex gap-6 ml-14 mt-4 font-mono">
                     <p x-ref="graphTimer"
@@ -866,14 +878,22 @@
                 </template>
             </div>
 
-            <div class="flex flex-wrap gap-2 text-2xl items-center">
+            <div class="flex flex-wrap gap-1.5 text-2xl items-center">
             <button x-ref="btnPlay" class="-rotate-90 px-2 rounded hover:bg-zinc-800" title="Play. Toggle with Space" @click="startPlayback()">🔽</button>
             <button x-ref="btnPause" class="hidden px-2 rounded hover:bg-zinc-800" title="Pause. Toggle with Space" @click="pausePlayback()">⏸️</button>
-            <button class="px-2 rounded hover:bg-zinc-800" title="Jump backward 5 seconds"
+            <button class="px-1.5 py-0.5 text-xs font-mono border border-zinc-600 rounded hover:bg-zinc-800" title="Backward 10 frames (Shift+Left)"
+                @click="stepFrames(-10)">-10f</button>
+            <button class="px-2 py-0.5 text-xs font-mono border border-zinc-500 rounded bg-zinc-800/80 hover:bg-zinc-700" title="Previous frame (Left / ,)"
+                @click="stepFrames(-1)">◀ -1f</button>
+            <button class="px-2 py-0.5 text-xs font-mono border border-zinc-500 rounded bg-zinc-800/80 hover:bg-zinc-700" title="Next frame (Right / .)"
+                @click="stepFrames(1)">+1f ▶</button>
+            <button class="px-1.5 py-0.5 text-xs font-mono border border-zinc-600 rounded hover:bg-zinc-800" title="Forward 10 frames (Shift+Right)"
+                @click="stepFrames(10)">+10f</button>
+            <button class="px-1.5 rounded hover:bg-zinc-800" title="Jump backward 5 seconds"
                 @click="seekByPrimaryVideoDelta(-5)">⏪</button>
-            <button class="px-2 rounded hover:bg-zinc-800" title="Jump forward 5 seconds"
+            <button class="px-1.5 rounded hover:bg-zinc-800" title="Jump forward 5 seconds"
                 @click="seekByPrimaryVideoDelta(5)">⏩</button>
-            <button class="px-2 rounded hover:bg-zinc-800" title="Rewind from start"
+            <button class="px-1.5 rounded hover:bg-zinc-800" title="Rewind from start"
                 @click="seekToFrame(0)">↩️</button>
             <div class="flex items-center mx-2 text-sm">
                 <input type="number"
@@ -891,14 +911,13 @@
                     @keyup.enter="() => {
                         const speed = parseFloat($refs.playbackSpeed.value) || 1.0;
                         videos.forEach(video => (video.playbackRate = speed));
+                        $refs.playbackSpeed.blur();
                     }"
                 />
                 <span class="text-sm ml-1">x</span>
             </div>
-            <input x-ref="slider" max="100" min="0" step="1" type="range" value="0" class="mx-2 min-w-[180px] flex-1 max-w-[520px]" @input="() => {
-                const sliderValue = Number($refs.slider.value || 0);
-                const total = Math.max(1, currentEpisodeFrameCount - 1);
-                const frameIndex = Math.round((sliderValue / 100) * total);
+            <input x-ref="slider" :max="Math.max(1, currentEpisodeFrameCount - 1)" min="0" step="1" type="range" value="0" class="mx-2 min-w-[180px] flex-1 max-w-[520px]" @input="() => {
+                const frameIndex = Math.round(Number($refs.slider.value || 0));
                 seekToFrame(frameIndex);
             }" />
             <div x-ref="timer" class="font-mono text-sm border border-zinc-500 rounded-lg px-1 py-0.5 shrink-0">0:00 /
@@ -912,7 +931,7 @@
         
         <!-- Shortcuts info -->
         <div class="text-sm hidden md:block text-zinc-400 mt-1">
-            Hotkeys: <span class="font-mono">Space</span> to pause/unpause, <span class="font-mono">Arrow Down</span> to go to next episode, <span class="font-mono">Arrow Up</span> to go to previous episode.
+            Hotkeys: <span class="font-mono">Space</span> pause/play, <span class="font-mono">← / →</span> (or <span class="font-mono">, / .</span>) step ±1 frame, <span class="font-mono">Shift + ← / →</span> step ±10 frames, <span class="font-mono">↑ / ↓</span> prev/next episode.
         </div>
 
     </div>
@@ -959,12 +978,16 @@
 
             const camera = new THREE.PerspectiveCamera(45, (container.clientWidth || 640) / (container.clientHeight || 380), 0.01, 100);
             camera.up.set(0, 0, 1);
-            // 相机位置
-            camera.position.set(0.9, -1.05, 0.55);
+            // 相机位置 (可由 robotConfig 指定，适配不同身高/体型的 URDF 机型)
+            const camPos = Array.isArray(config.camera_position) && config.camera_position.length === 3
+                ? config.camera_position : [0.9, -1.05, 0.55];
+            const camTarget = Array.isArray(config.camera_target) && config.camera_target.length === 3
+                ? config.camera_target : [0, 0, 0.18];
+            camera.position.set(camPos[0], camPos[1], camPos[2]);
 
             const controls = new OrbitControls(camera, renderer.domElement);
             // 相机朝向
-            controls.target.set(0, 0, 0.18);
+            controls.target.set(camTarget[0], camTarget[1], camTarget[2]);
             controls.enableDamping = true;
             controls.dampingFactor = 0.08;
             controls.update();
@@ -1077,8 +1100,11 @@
             };
 
             const parseAxis = (axisElement) => {
-                const axis = (axisElement?.getAttribute('xyz') || '0 0 1').trim().split(/\s+/).map(Number);
-                const vector = new THREE.Vector3(axis[0] || 0, axis[1] || 0, axis[2] || 1);
+                const raw = (axisElement?.getAttribute('xyz') || '0 0 1').trim().split(/\s+/).map(Number);
+                const ax = Number.isFinite(raw[0]) ? raw[0] : 0;
+                const ay = Number.isFinite(raw[1]) ? raw[1] : 0;
+                const az = Number.isFinite(raw[2]) ? raw[2] : 1;
+                const vector = new THREE.Vector3(ax, ay, az);
                 if (vector.lengthSq() === 0) {
                     vector.set(0, 0, 1);
                 }
@@ -1129,14 +1155,24 @@
                 }
             };
 
-            const createMeshForGeometry = (geometryElement) => {
+            const createMeshForGeometry = (geometryElement, visualElement = null) => {
                 if (!geometryElement) {
                     return null;
                 }
+                let matColor = 0xe6edf5;
+                let matMetalness = 0.15;
+                let matRoughness = 0.65;
+                const colorEl = visualElement ? visualElement.querySelector('material > color') : null;
+                if (colorEl) {
+                    const rgba = (colorEl.getAttribute('rgba') || '').trim().split(/\s+/).map(Number);
+                    if (rgba.length >= 3 && rgba.slice(0, 3).every(Number.isFinite)) {
+                        matColor = new THREE.Color(rgba[0], rgba[1], rgba[2]);
+                    }
+                }
                 const material = new THREE.MeshStandardMaterial({
-                    color: 0xffffff,
-                    metalness: 0.0,
-                    roughness: 0.85,
+                    color: matColor,
+                    metalness: matMetalness,
+                    roughness: matRoughness,
                 });
 
                 const boxElement = geometryElement.querySelector('box');
@@ -1209,7 +1245,7 @@
                         for (const visualElement of visualElements) {
                             const geometryElement = visualElement.querySelector('geometry');
                             const originElement = visualElement.querySelector('origin');
-                            const meshPromise = createMeshForGeometry(geometryElement);
+                            const meshPromise = createMeshForGeometry(geometryElement, visualElement);
                             if (!meshPromise) {
                                 continue;
                             }
@@ -1309,7 +1345,7 @@
                     console.error('Failed to load URDF robot model', error);
                     const message = document.createElement('div');
                     message.className = 'text-xs font-mono text-orange-400 p-3';
-                    message.textContent = `Failed to load SBS1 model: ${error}`;
+                    message.textContent = `Failed to load 3D robot model: ${error}`;
                     container.appendChild(message);
                     markReady();
                 });
@@ -1622,6 +1658,19 @@
                     const raw = cell && typeof cell.value === 'number' ? cell.value : null;
                     if (raw === null || Number.isNaN(raw)) return null;
 
+                    const isNormalized = this.robotConfig && this.robotConfig.robot_model === 'marvin';
+                    if (isNormalized) {
+                        // Marvin DM gripper: raw 0.0 = open (100% width), raw 1.0 = closed (0% width)
+                        const clamped = Math.max(0, Math.min(1, raw));
+                        const openPct = Math.round((1 - clamped) * 100);
+                        const isClosed = clamped >= 0.45;
+                        return {
+                            label: (side === 'left' ? 'LEFT gripper' : 'RIGHT gripper') + (isClosed ? ' · 夹紧' : ' · 张开'),
+                            valueText: `开口 ${openPct}% (raw ${raw.toFixed(2)})`,
+                            pct: Math.max(4, openPct),
+                            color: isClosed ? '#22c55e' : (side === 'left' ? '#3b82f6' : '#f97316'),
+                        };
+                    }
                     const mm = raw * 1000; // gripper state is in meters (×1000 → mm)
                     const pct = Math.max(0, Math.min(100, (mm / this.gripperMaxMm) * 100));
                     return {
@@ -2176,6 +2225,7 @@
                 },
 
                 seekToFrame(frameIndex) {
+                    this.autoPlayStarted = true;
                     this.applyFrameSelection(frameIndex, { syncVideos: true, updateUrl: true });
                 },
 
@@ -2487,7 +2537,36 @@
                     return payload;
                 },
 
+                updateGraphCursor(timeValue = null, frameIndex = null) {
+                    const el = this.$refs.graphPlayhead;
+                    if (!el || !this.dygraph) {
+                        return;
+                    }
+                    const area = typeof this.dygraph.getArea === 'function' ? this.dygraph.getArea() : null;
+                    const t = Number.isFinite(Number(timeValue)) ? Number(timeValue) : Number(this.dygraphTime);
+                    const f = Number.isFinite(Number(frameIndex)) ? Number(frameIndex) : this.currentFrameIndex;
+                    if (!area || !Number.isFinite(t) || area.w <= 0 || area.h <= 0) {
+                        el.classList.add('hidden');
+                        return;
+                    }
+                    const x = this.dygraph.toDomXCoord(t);
+                    if (!Number.isFinite(x) || x < area.x - 1 || x > area.x + area.w + 1) {
+                        el.classList.add('hidden');
+                        return;
+                    }
+                    el.style.left = `${x.toFixed(1)}px`;
+                    el.style.top = `${area.y}px`;
+                    el.style.height = `${area.h}px`;
+                    el.classList.remove('hidden');
+                    if (this.$refs.graphPlayheadLabel) {
+                        this.$refs.graphPlayheadLabel.textContent = `#${f}`;
+                    }
+                },
+
                 clearDygraph() {
+                    if (this.$refs.graphPlayhead) {
+                        this.$refs.graphPlayhead.classList.add('hidden');
+                    }
                     if (this.dygraph && typeof this.dygraph.destroy === 'function') {
                         this.dygraph.destroy();
                     }
@@ -2566,6 +2645,13 @@
                     if (cards.length !== this.videosInfo.length) {
                         return false;
                     }
+
+                    // Reset readiness counters BEFORE calling videoElement.load() so fast
+                    // canplaythrough events during async awaits are not lost and late seek
+                    // canplaythrough events cannot unexpectedly re-trigger autoplay.
+                    this.videoReadyElements = new WeakSet();
+                    this.nVideoReadyToPlay = 0;
+                    this.autoPlayStarted = false;
 
                     cards.forEach((card, index) => {
                         const videoInfo = this.videosInfo[index];
@@ -2675,7 +2761,8 @@
                     const total = Math.max(1, this.currentEpisodeFrameCount - 1);
                     const clamped = Math.max(0, Math.min(total, Number(frameIndex || 0)));
                     if (this.$refs.slider) {
-                        this.$refs.slider.value = ((100 * clamped) / total).toFixed(4);
+                        this.$refs.slider.max = String(total);
+                        this.$refs.slider.value = String(clamped);
                     }
                     if (this.$refs.frameCounter) {
                         this.$refs.frameCounter.textContent = `Frame: ${clamped} / ${this.dygraph ? this.dygraph.numRows() : this.currentEpisodeFrameCount}`;
@@ -2697,7 +2784,9 @@
                     videos.forEach((video, index) => {
                         const videoKey = this.videoKeyForElement(video) || String(this.videosInfo[index]?.filename || '');
                         const nextTime = this.frameIndexToVideoTime(frameIndex, videoKey, video.duration);
-                        video.currentTime = nextTime;
+                        if (Math.abs((video.currentTime || 0) - nextTime) > 0.0005) {
+                            video.currentTime = nextTime;
+                        }
                     });
                     window.requestAnimationFrame(() => {
                         this.suppressVideoTimeUpdate = false;
@@ -2715,8 +2804,9 @@
                     this.dygraphIndex = clamped;
                     this.dygraphTime = time;
                     if (this.dygraph) {
-                        this.dygraph.setSelection(clamped, undefined, true, true);
+                        this.dygraph.setSelection(clamped, undefined, true, false);
                     }
+                    this.updateGraphCursor(time, clamped);
                     this.updateTableValues(time);
                     this.syncRobotPose(time);
                     this.updatePlaybackUiForFrame(clamped);
@@ -2818,7 +2908,9 @@
                     this.$refs.btnPause?.classList.remove('hidden');
                 },
 
-                pausePlayback() {
+                pausePlayback(syncToVideo = true) {
+                    const wasPlaying = Boolean(this.playbackActive);
+                    this.autoPlayStarted = true;
                     Array.from(this.videos || []).forEach((video) => video.pause());
                     this.playbackActive = false;
                     this.stopVideoFrameLoop();
@@ -2826,11 +2918,20 @@
                         clearInterval(this._videoSyncTimer);
                         this._videoSyncTimer = null;
                     }
-                    if (this.video) {
+                    if (wasPlaying && syncToVideo && this.video) {
                         this.syncFromPrimaryVideoTime(this.video.currentTime, true);
                     }
                     this.$refs.btnPlay?.classList.remove('hidden');
                     this.$refs.btnPause?.classList.add('hidden');
+                },
+
+                stepFrames(delta) {
+                    const baseFrame = this.currentFrameIndex;
+                    this.autoPlayStarted = true;
+                    if (this.playbackActive) {
+                        this.pausePlayback(false);
+                    }
+                    this.seekToFrame(baseFrame + delta);
                 },
 
                 async buildDygraphFromCurrentEpisode(useUrlTime = false) {
@@ -2841,9 +2942,6 @@
                     this.dygraphTime = 0.0;
                     this.dygraphIndex = 0;
 
-                    this.videoReadyElements = new WeakSet();
-                    this.nVideoReadyToPlay = 0;
-                    this.autoPlayStarted = false;
                     this.dygraphReady = false;
                     this.resetPlaybackUi();
 
@@ -2888,17 +2986,18 @@
                                                 }
                                             },
                                             pointClickCallback: (event, point) => {
-                                                this.dygraphTime = point.xval;
-                                                this.updateTableValues(this.dygraphTime);
-                                                this.syncRobotPose(this.dygraphTime);
+                                                const clickedFrame = this.timeToFrameIndex(point.xval);
+                                                this.pausePlayback(false);
+                                                this.seekToFrame(clickedFrame);
                                             },
                                             highlightCallback: (event, x, points, row, seriesName) => {
-                                                const t = Number(x);
+                                                const t = (x === null || x === undefined) ? NaN : Number(x);
                                                 const nextTime = Number.isFinite(t) ? t : this.frameIndexToTime(this.dygraphIndex);
                                                 this.dygraphTime = nextTime;
-                                                if (Number.isFinite(row)) {
+                                                if (Number.isFinite(row) && row >= 0) {
                                                     this.dygraphIndex = row;
                                                 }
+                                                this.updateGraphCursor(this.dygraphTime, this.dygraphIndex);
                                                 this.updateTableValues(this.dygraphTime);
                                                 this.syncRobotPose(this.dygraphTime);
                                             },
@@ -2961,6 +3060,7 @@
                                                     this.dygraphReady = true;
                                                     this.tryAutoPlayWhenReady();
                                                 }
+                                                this.updateGraphCursor(this.dygraphTime, this.dygraphIndex);
                                                 this.ensureRobot3DController();
                                             },
                                         });
@@ -3040,20 +3140,19 @@
                     if (this.suppressVideoTimeUpdate) {
                         return;
                     }
-                    if (this.playbackActive && typeof videoElement.requestVideoFrameCallback === 'function') {
+                    // When paused, the user's frame index is authoritative; never let
+                    // async 30Hz video seek events snap 100Hz robot frames back/forward.
+                    if (!this.playbackActive) {
                         return;
                     }
-                    if (!this.playbackActive && this.pendingSeekFrameIndex != null && Number.isFinite(Number(this.pendingSeekFrameIndex))) {
-                        const lockedFrameIndex = Number(this.pendingSeekFrameIndex);
-                        this.pendingSeekFrameIndex = null;
-                        this.applyFrameSelection(lockedFrameIndex, { syncVideos: false, updateUrl: true });
+                    if (typeof videoElement.requestVideoFrameCallback === 'function') {
                         return;
                     }
 
                     const time = videoElement.currentTime;
                     this.pendingSeekFrameIndex = null;
                     const frameIndex = this.videoTimeToFrameIndex(time, this.videoKeyForElement(videoElement));
-                    this.applyFrameSelection(frameIndex, { syncVideos: false, updateUrl: !this.playbackActive });
+                    this.applyFrameSelection(frameIndex, { syncVideos: false, updateUrl: false });
                 },
 
                 handleVideoLoadedMetadata(videoElement) {
@@ -3069,12 +3168,17 @@
                     }
                     this.dygraph.setSelection(this.dygraphIndex, undefined, true, true);
                     this.dygraphTime = this.frameIndexToTime(this.dygraphIndex);
+                    this.updateGraphCursor(this.dygraphTime, this.dygraphIndex);
                 },
 
                 handleGlobalKeydown(e) {
                     const { keyCode, key } = e;
-                    const activeTag = document.activeElement?.tagName?.toLowerCase?.() || '';
-                    const isEditingField = ['input', 'textarea', 'select'].includes(activeTag) || document.activeElement?.isContentEditable;
+                    const activeEl = document.activeElement;
+                    const activeTag = activeEl?.tagName?.toLowerCase?.() || '';
+                    const activeType = (activeEl?.type || '').toLowerCase();
+                    const nonTextInputTypes = ['range', 'checkbox', 'radio', 'button', 'submit', 'reset'];
+                    const isTextInput = activeTag === 'input' && !nonTextInputTypes.includes(activeType);
+                    const isEditingField = isTextInput || ['textarea', 'select'].includes(activeTag) || Boolean(activeEl?.isContentEditable);
                     if (isEditingField) {
                         return;
                     }
@@ -3086,10 +3190,11 @@
                         if (btnPause && btnPlay) {
                             btnPause.classList.contains('hidden') ? btnPlay.click() : btnPause.click();
                         }
-                    } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+                    } else if (key === 'ArrowLeft' || key === 'ArrowRight' || key === ',' || key === '.') {
                         e.preventDefault();
-                        const delta = key === 'ArrowRight' ? 1 : -1;
-                        this.seekToFrame(this.currentFrameIndex + delta);
+                        const step = e.shiftKey ? 10 : 1;
+                        const delta = (key === 'ArrowRight' || key === '.') ? step : -step;
+                        this.stepFrames(delta);
                     } else if (key === 'ArrowDown') {
                         e.preventDefault();
                         this.navigateRelativeEpisode(1);
@@ -3282,7 +3387,10 @@
                         if (!Number.isFinite(rawValue)) {
                             continue;
                         }
-                        const limitedValue = this.clampRobotJointValue(jointName, rawValue);
+                        const scale = (this.robotConfig.joint_scales && Number.isFinite(this.robotConfig.joint_scales[jointName]))
+                            ? this.robotConfig.joint_scales[jointName]
+                            : 1.0;
+                        const limitedValue = this.clampRobotJointValue(jointName, rawValue * scale);
                         this.robot3dController.setJointValue(jointName, limitedValue);
                     }
                 },
@@ -3346,7 +3454,7 @@
                         window.addEventListener('robot3d-controller-ready', () => this.ensureRobot3DController());
 
                         this._onGlobalKeyDown = (event) => this.handleGlobalKeydown(event);
-                        window.addEventListener('keydown', this._onGlobalKeyDown);
+                        window.addEventListener('keydown', this._onGlobalKeyDown, true);
 
                         this._onPopState = () => {
                             const episodeId = this.parseEpisodeIdFromPath(window.location.pathname);

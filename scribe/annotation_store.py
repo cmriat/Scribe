@@ -10,7 +10,11 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 import yaml
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
+try:
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+except ImportError:
+    class LeRobotDataset:  # type: ignore[no-redef]
+        pass
 
 logger = logging.getLogger(__name__)
 

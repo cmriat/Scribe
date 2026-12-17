@@ -11,7 +11,11 @@ from threading import Lock
 from collections import OrderedDict
 
 import numpy as np
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
+try:
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+except ImportError:  # Allow running Lance-only mode without lerobot/torch
+    class LeRobotDataset:  # type: ignore[no-redef]
+        pass
 
 from scribe.lance_backend import LanceDataset
 

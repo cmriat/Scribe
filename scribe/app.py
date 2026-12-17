@@ -10,9 +10,14 @@ import logging
 import argparse
 import tempfile
 import threading
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
+try:
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+except ImportError:
+    class LeRobotDataset:  # type: ignore[no-redef]
+        pass
 
 from scribe.data import split_repo_id
 from scribe.routes import run_server
@@ -30,6 +35,12 @@ SBS1_DESCRIPTION_PACKAGE = "sbs1_description"
 SBS1_DESCRIPTION_ROOT = Path(__file__).resolve().parent.parent / "robot_assets" / SBS1_DESCRIPTION_PACKAGE
 SBS1_WEB_URDF_FILENAME = "sbs1_dual_arm_no_camera_web.urdf"
 SBS1_PREEXPANDED_URDF_PATH = Path(__file__).resolve().parent.parent / "robot_assets" / "sbs1_dual_arm_no_camera.urdf"
+
+MARVIN_DESCRIPTION_PACKAGE = "marvin_description"
+MARVIN_DESCRIPTION_ROOT = Path(__file__).resolve().parent.parent / "robot_assets" / MARVIN_DESCRIPTION_PACKAGE
+MARVIN_WEB_URDF_FILENAME = "marvin_m6s_lite_750_d405ga_tjgripper_web.urdf"
+MARVIN_PREEXPANDED_URDF_PATH = Path(__file__).resolve().parent.parent / "robot_assets" / "marvin_m6s_lite_750_d405ga_tjgripper.urdf"
+MARVIN_FALLBACK_URDF_PATH = Path(__file__).resolve().parent.parent / "robot_assets" / "marvin_m6s_lite_750.urdf"
 
 ROBOT_DEFAULT_DRIVER = "observation.state"
 
@@ -245,11 +256,163 @@ def prepare_sbs1_robot_assets(static_dir: Path) -> dict:
 
     return {
         "enabled": True,
+        "robot_model": "sbs1",
+        "display_name": "SBS1 Dual Arm (Airbot 6-DOF)",
         "urdf_static_path": f"robot_description/{SBS1_WEB_URDF_FILENAME}",
         "package_static_paths": {SBS1_DESCRIPTION_PACKAGE: f"robot_description/packages/{SBS1_DESCRIPTION_PACKAGE}"},
         "drivers": _build_robot_driver_config(),
         "joint_limits": _build_robot_joint_limits(),
         "default_driver": ROBOT_DEFAULT_DRIVER,
+    }
+
+
+def _parse_urdf_joint_limits(urdf_xml: str) -> dict[str, list[float]]:
+    limits: dict[str, list[float]] = {}
+    try:
+        root = ET.fromstring(urdf_xml)
+    except ET.ParseError:
+        return limits
+    for joint in root.findall("joint"):
+        name = joint.get("name")
+        lim = joint.find("limit")
+        if not name or lim is None:
+            continue
+        lo = lim.get("lower")
+        hi = lim.get("upper")
+        if lo is not None and hi is not None:
+            try:
+                limits[name] = [float(lo), float(hi)]
+            except ValueError:
+                pass
+    return limits
+
+
+def _build_marvin_driver_config() -> dict[str, dict]:
+    driver_config: dict[str, dict] = {}
+    for driver_key in ("observation.state", "action"):
+        label_prefix = "action." if driver_key == "action" else ""
+        fallback_prefix = "observation.state." if driver_key == "observation.state" else ""
+        joint_map: dict[str, str] = {}
+        label_candidates: dict[str, list[str]] = {}
+        for arm, suffix in (("left", "L"), ("right", "R")):
+            for j in range(1, 8):
+                source_name = f"{arm}_joint{j}"
+                urdf_joint = f"Joint{j}_{suffix}"
+                joint_map[source_name] = urdf_joint
+                cands = []
+                if label_prefix:
+                    cands.append(f"{label_prefix}{source_name}")
+                cands.append(source_name)
+                if fallback_prefix:
+                    cands.append(f"{fallback_prefix}{source_name}")
+                label_candidates[source_name] = list(dict.fromkeys(cands))
+            # Drive official TJgripper prismatic finger joint (Arm_L11_Joint / Arm_R11_Joint follow via URDF <mimic>)
+            g_source = f"{arm}_gripper"
+            g_urdf = f"Arm_{suffix}10_Joint"
+            joint_map[g_source] = g_urdf
+            g_cands = []
+            if label_prefix:
+                g_cands.append(f"{label_prefix}{g_source}")
+            g_cands.append(g_source)
+            if fallback_prefix:
+                g_cands.append(f"{fallback_prefix}{g_source}")
+            label_candidates[g_source] = list(dict.fromkeys(g_cands))
+        driver_config[driver_key] = {
+            "joint_map": joint_map,
+            "label_candidates": label_candidates,
+        }
+    return driver_config
+
+
+def _inject_marvin_3d_grippers(urdf_xml: str) -> str:
+    """Fallback synthetic 3D parallel gripper jaws only when official TJgripper joints are absent."""
+    if 'name="Arm_L10_Joint"' in urdf_xml or 'name="Gripper_L"' in urdf_xml or "</robot>" not in urdf_xml:
+        return urdf_xml
+
+    def _arm_gripper_xml(suffix: str, rgba: str) -> str:
+        return f"""
+  <!-- Synthetic 3D DM parallel gripper visualization attached to flange_{suffix} (+Z = tool axis) -->
+  <link name="gripper_base_{suffix}">
+    <visual>
+      <origin xyz="0 0 0.036" rpy="0 0 0"/>
+      <geometry><box size="0.064 0.092 0.072"/></geometry>
+      <material name="marvin_gripper_body_{suffix}"><color rgba="0.18 0.22 0.28 1.0"/></material>
+    </visual>
+  </link>
+  <joint name="flange_to_gripper_{suffix}" type="fixed">
+    <parent link="flange_{suffix}"/>
+    <child link="gripper_base_{suffix}"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="gripper_jaw1_{suffix}">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.022 0.014 0.082"/></geometry>
+      <material name="marvin_gripper_jaw_{suffix}"><color rgba="{rgba}"/></material>
+    </visual>
+  </link>
+  <joint name="Gripper_{suffix}" type="prismatic">
+    <parent link="gripper_base_{suffix}"/>
+    <child link="gripper_jaw1_{suffix}"/>
+    <origin xyz="0 0.038 0.112" rpy="0 0 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="0.0" upper="0.031" effort="10" velocity="1.0"/>
+  </joint>
+  <link name="gripper_jaw2_{suffix}">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.022 0.014 0.082"/></geometry>
+      <material name="marvin_gripper_jaw2_{suffix}"><color rgba="{rgba}"/></material>
+    </visual>
+  </link>
+  <joint name="Gripper_{suffix}_mimic" type="prismatic">
+    <parent link="gripper_base_{suffix}"/>
+    <child link="gripper_jaw2_{suffix}"/>
+    <origin xyz="0 -0.038 0.112" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="0.031" effort="10" velocity="1.0"/>
+    <mimic joint="Gripper_{suffix}" multiplier="1.0" offset="0.0"/>
+  </joint>
+"""
+
+    snippet = _arm_gripper_xml("L", "0.22 0.74 0.97 1.0") + _arm_gripper_xml("R", "0.98 0.57 0.24 1.0")
+    return urdf_xml.replace("</robot>", snippet + "\n</robot>", 1)
+
+
+def prepare_marvin_robot_assets(static_dir: Path) -> dict:
+    urdf_src = MARVIN_PREEXPANDED_URDF_PATH if MARVIN_PREEXPANDED_URDF_PATH.exists() else MARVIN_FALLBACK_URDF_PATH
+    if not MARVIN_DESCRIPTION_ROOT.exists() or not urdf_src.exists():
+        logging.warning(
+            "Marvin description assets not found: root=%s urdf=%s",
+            MARVIN_DESCRIPTION_ROOT,
+            urdf_src,
+        )
+        return {"enabled": False}
+
+    robot_static_dir = static_dir / "robot_description"
+    robot_static_dir.mkdir(parents=True, exist_ok=True)
+
+    package_dir = robot_static_dir / "packages" / MARVIN_DESCRIPTION_PACKAGE
+    _copytree_overwrite(MARVIN_DESCRIPTION_ROOT, package_dir)
+
+    urdf_content = _inject_marvin_3d_grippers(urdf_src.read_text(encoding="utf-8"))
+    urdf_output_path = robot_static_dir / MARVIN_WEB_URDF_FILENAME
+    urdf_output_path.write_text(urdf_content, encoding="utf-8")
+    logging.info("Loaded Marvin Pro M6S-Lite 750 URDF (+D405GA +TJgripper): %s", urdf_src)
+
+    return {
+        "enabled": True,
+        "robot_model": "marvin",
+        "display_name": "Marvin Pro M6S-Lite 750 (D405GA + TJgripper)",
+        "urdf_static_path": f"robot_description/{MARVIN_WEB_URDF_FILENAME}",
+        "package_static_paths": {MARVIN_DESCRIPTION_PACKAGE: f"robot_description/packages/{MARVIN_DESCRIPTION_PACKAGE}"},
+        "drivers": _build_marvin_driver_config(),
+        "joint_limits": _parse_urdf_joint_limits(urdf_content),
+        # Official TJgripper prismatic stroke: raw [0=open (81.4mm), 1=closed] -> 0..0.04 m per finger
+        "joint_scales": {"Arm_L10_Joint": 0.04, "Arm_R10_Joint": 0.04},
+        "default_driver": ROBOT_DEFAULT_DRIVER,
+        "camera_position": [1.85, -1.55, 1.38],
+        "camera_target": [0.18, 0.0, 0.92],
     }
 
 
@@ -301,6 +464,7 @@ def visualize_dataset_html(
     port: int = 9090,
     force_override: bool = False,
     enable_3darm: bool = True,
+    robot_model: str = "auto",
     *,
     initial_repo_id: str | None = None,
     bos_prefix: str | None = None,
@@ -327,7 +491,23 @@ def visualize_dataset_html(
     static_dir.mkdir(parents=True, exist_ok=True)
 
     if enable_3darm:
-        robot_kinematic_config = prepare_sbs1_robot_assets(static_dir)
+        chosen_robot = (robot_model or "auto").strip().lower()
+        if chosen_robot == "auto":
+            if initial_repo_id:
+                try:
+                    ns, name = split_repo_id(initial_repo_id)
+                    ds_obj = registry.get(ns, name)
+                    state_shape = ds_obj.features.get("observation.state", {}).get("shape", (14,))
+                    if (state_shape and state_shape[0] == 16) or "marvin" in initial_repo_id.lower():
+                        chosen_robot = "marvin"
+                except Exception:
+                    pass
+            if chosen_robot == "auto":
+                chosen_robot = "sbs1"
+        if chosen_robot == "marvin":
+            robot_kinematic_config = prepare_marvin_robot_assets(static_dir)
+        else:
+            robot_kinematic_config = prepare_sbs1_robot_assets(static_dir)
     else:
         logging.info("3D arm visualization disabled by --3darm flag")
         robot_kinematic_config = {"enabled": False}
@@ -460,7 +640,15 @@ def main():
         dest="arm3d",
         type=str,
         default="true",
-        help="Enable 3D SBS1 arm visualization (true/false).",
+        help="Enable 3D arm visualization (true/false).",
+    )
+    parser.add_argument(
+        "--robot",
+        dest="robot_model",
+        type=str,
+        default=os.environ.get("ROBOT_MODEL", "auto"),
+        choices=["auto", "sbs1", "marvin"],
+        help="3D URDF robot model (auto | sbs1 | marvin).",
     )
 
     args = parser.parse_args()
@@ -565,6 +753,7 @@ def main():
         port=args.port,
         force_override=bool(args.force_override),
         enable_3darm=enable_3darm,
+        robot_model=args.robot_model,
         initial_repo_id=initial_repo_id,
         bos_prefix=bos_prefix,
         sync=sync,
