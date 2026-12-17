@@ -116,6 +116,7 @@ pylance 版本（fork 5.0.0b2 与官方 14.x）对读取速度无影响；官方
 - **直读**：BOS 兼容 S3 协议。代码在边界把 `bos://` 改写为 `s3://`，真实 endpoint 由 `AWS_ENDPOINT_URL` 决定。机械臂列和 GOP blob 由 Lance 的 object_store 直接读取，只有生成的 MP4 落本地。
 - **不走代理**：`run_bos.sh` 把 BOS 域名加入 `NO_PROXY`。经代理时每个请求多 1–2 秒，读 GOP 会慢约 300 倍（实测 0.15 vs 46 MB/s）。
 - **发现**：`list_bos_datasets()` 列举前缀并识别两种形态。数据集在首页渲染或首次被访问时注册，因此深链接可直接打开。
+- **首页元数据**：merged 数据集的集数和实际时长要打开数据集才能拿到，由 `bos_discovery` 后台 16 线程读取（每个数据集一次打开，页面不等它），首页轮询 `/api/bos/dataset-meta` 逐步填入，连续 3 次请求失败就停止轮询；Refresh 时清空重读，刷新前已在读的结果作废。时长 = 各集（末行 − 首行时间戳）之和，优先取 `build_training_lance.py` 写入的 `video_lance:duration_seconds`，没有就按同一公式扫两列现算。merged 行按相机帧对齐，每集比原始采集短不到一帧；合并时丢了集的数据集会比原始数据少。首页不给每天或总的合计，因为同一批采集的 `_10HZ` / `_30HZ` / `_v2` 版本会被重复计算。
 - **注册表**：本地数据集常驻；BOS 数据集首次访问时构造，超过 `SCRIBE_DATASET_LRU` 后驱逐最久未用的。驱逐时回写标注，但保留同步状态，避免未同步的本地编辑被旧数据覆盖。
 - **标注同步**：打开数据集时把 `<uri>/annotations/` 拉到 `<output_dir>/bos_annotation_cache/<ns>__<name>/annotations/`，**只拉一次**；此后读写都在本地。回写由 Save 按钮、`AutoSaver`、LRU 驱逐、进程退出触发。
 - **凭据**：只存在于本地 `.secrets/bos_credentials.env`，由 `run_bos.sh` 加载，不进入代码与文档。
@@ -161,7 +162,8 @@ Segment 写入时校验：
 | `<ds>/api/frame-events` | GET / POST | 读取 / 新增或更新帧事件 |
 | `<ds>/api/frame-events/<id>` | DELETE | 删除帧事件 |
 | `<ds>/api/task-annotation-config` | GET | 任务模板 |
-| `/api/bos/refresh` | POST | 刷新 BOS 数据集列表 |
+| `/api/bos/refresh` | POST | 刷新 BOS 数据集列表（同时清空首页元数据） |
+| `/api/bos/dataset-meta` | GET | 首页元数据：已读到的集数与实际时长、尚未读完的个数 |
 | `<ds>/api/sync-now` | POST | 立即回写该数据集标注 |
 | `<ds>/api/sync-status` | GET | 同步状态 |
 

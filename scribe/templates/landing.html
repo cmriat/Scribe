@@ -65,37 +65,64 @@
                     BOS datasets ({{ discovered|length }})
                 </h2>
                 {% if discovered %}
-                <button @click="toggleOrder()"
-                        class="px-2 py-1 text-xs rounded border border-zinc-700 hover:bg-zinc-800"
-                        title="Dataset names start with their date, so name order is date order">
-                    <span x-text="newestFirst ? 'Newest first ↓' : 'Oldest first ↑'"></span>
-                </button>
+                <div class="flex items-center gap-2">
+                    <button @click="setAllCollapsed(false)"
+                            class="px-2 py-1 text-xs rounded border border-zinc-700 hover:bg-zinc-800">Expand all</button>
+                    <button @click="setAllCollapsed(true)"
+                            class="px-2 py-1 text-xs rounded border border-zinc-700 hover:bg-zinc-800">Collapse all</button>
+                    <button @click="toggleOrder()"
+                            class="px-2 py-1 text-xs rounded border border-zinc-700 hover:bg-zinc-800"
+                            title="Dataset names start with their date, so name order is date order">
+                        <span x-text="newestFirst ? 'Newest first ↓' : 'Oldest first ↑'"></span>
+                    </button>
+                </div>
                 {% endif %}
             </div>
             {% if discovered %}
-            <!-- Listed oldest first by the server; reversed in CSS so no re-render is needed. -->
-            <ul class="divide-y divide-zinc-800 border border-zinc-800 rounded"
-                :class="newestFirst && 'flex flex-col-reverse divide-y-reverse'">
-                {% for row in discovered %}
-                <li class="px-4 py-3 flex items-center justify-between gap-4">
-                    <div class="min-w-0 flex-1">
-                        <p class="font-mono text-sm truncate" title="{{ row.uri }}">{{ row.display_name }}</p>
-                        <p class="text-xs text-zinc-500 mt-0.5">
-                            <span class="inline-block px-1.5 py-0.5 rounded
-                                {% if row.form == 'merged' %}bg-blue-900/40 text-blue-300{% else %}bg-amber-900/40 text-amber-300{% endif %}">
-                                {{ row.form }}
-                            </span>
-                            {% if row.episode_count is not none %}
-                            <span class="ml-2">{{ row.episode_count }} episodes</span>
-                            {% endif %}
-                            <span class="ml-2 text-zinc-600 break-all">{{ row.uri }}</span>
-                        </p>
-                    </div>
-                    <a href="{{ row.open_url }}" target="_blank" rel="noopener"
-                       class="shrink-0 px-3 py-1 text-sm rounded bg-emerald-700 hover:bg-emerald-600">Open</a>
-                </li>
+            <!-- Days and rows come oldest first from the server; reversed in CSS so no re-render is needed. -->
+            <div class="flex flex-col gap-3" :class="newestFirst && 'flex-col-reverse'">
+                {% for day in days %}
+                <div class="border border-zinc-800 rounded">
+                    <button @click="toggleDay({{ day.day|tojson|forceescape }})"
+                            class="w-full px-4 py-2 flex items-center gap-3 text-left bg-zinc-900 hover:bg-zinc-800 rounded"
+                            :class="!isCollapsed({{ day.day|tojson|forceescape }}) && 'rounded-b-none border-b border-zinc-800'">
+                        <span class="w-3 text-zinc-500" x-text="isCollapsed({{ day.day|tojson|forceescape }}) ? '▸' : '▾'"></span>
+                        <span class="font-mono text-sm font-semibold">{{ day.label }}</span>
+                        <span class="text-xs text-zinc-500">{{ day.rows|length }} dataset{{ 's' if day.rows|length != 1 }}</span>
+                    </button>
+                    <ul x-show="!isCollapsed({{ day.day|tojson|forceescape }})"
+                        class="divide-y divide-zinc-800"
+                        :class="newestFirst && 'flex flex-col-reverse divide-y-reverse'">
+                        {% for row in day.rows %}
+                        <li class="px-4 py-3 flex items-center justify-between gap-4">
+                            <div class="min-w-0 flex-1">
+                                <p class="font-mono text-sm truncate" title="{{ row.uri }}">{{ row.display_name }}</p>
+                                <p class="text-xs text-zinc-500 mt-0.5">
+                                    <span class="inline-block px-1.5 py-0.5 rounded
+                                        {% if row.form == 'merged' %}bg-blue-900/40 text-blue-300{% else %}bg-amber-900/40 text-amber-300{% endif %}">
+                                        {{ row.form }}
+                                    </span>
+                                    <span class="ml-2 text-zinc-600 break-all">{{ row.uri }}</span>
+                                </p>
+                            </div>
+                            <a href="{{ row.open_url }}" target="_blank" rel="noopener"
+                               class="shrink-0 px-3 py-1 text-sm rounded bg-emerald-700 hover:bg-emerald-600">Open</a>
+                            <div class="shrink-0 w-20 text-right tabular-nums"
+                                 title="Recorded time: sum over episodes of (last − first timestamp)">
+                                {% if row.form == 'merged' %}
+                                <p class="font-mono text-sm text-zinc-200" x-text="durationText({{ row.uri|tojson|forceescape }})"></p>
+                                <p class="text-xs text-zinc-500" x-text="episodesText({{ row.uri|tojson|forceescape }})"></p>
+                                {% else %}
+                                <p class="font-mono text-sm text-zinc-500">—</p>
+                                <p class="text-xs text-zinc-500">{{ row.episode_count }} ep</p>
+                                {% endif %}
+                            </div>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
                 {% endfor %}
-            </ul>
+            </div>
             {% else %}
             <p class="px-4 py-6 text-sm text-zinc-500 border border-dashed border-zinc-800 rounded">
                 No datasets found under this prefix.
@@ -108,6 +135,8 @@
         <footer class="mt-10 text-xs text-zinc-600">
             Scribe BOS landing · listings cached for <span x-text="cacheTtl"></span>s.
             Click Refresh to force an immediate <code>ls</code> against BOS.
+            Hours are recorded time (sum of per-episode first-to-last timestamp spans), not frames ÷ rate.
+            No per-day totals: <code>_10HZ</code> / <code>_30HZ</code> / <code>_v2</code> builds of the same capture would be counted twice.
         </footer>
     </div>
 
@@ -117,11 +146,75 @@
                 cacheTtl: {{ cache_ttl_s | int }},
                 refreshing: false,
                 newestFirst: true,
+                collapsed: {},  // day -> true when hidden; new days start expanded
+                meta: {{ dataset_meta | tojson }},
+                metaPending: true,
+                metaFailures: 0,
+                days: {{ days|map(attribute='day')|list|tojson }},
                 init() {
                     try {
                         this.newestFirst = localStorage.getItem('scribe.landing.order') !== 'oldest';
+                        for (const day of JSON.parse(localStorage.getItem('scribe.landing.collapsed') || '[]')) {
+                            this.collapsed[day] = true;
+                        }
                     } catch (err) {
-                        // Storage blocked (private window etc.): keep the default.
+                        // Storage blocked (private window etc.): keep the defaults.
+                    }
+                    this.pollMeta();
+                },
+                // Episode counts and hours are read on the server in the background. Poll
+                // until they are all in; give up after a few failed polls so a broken
+                // listing does not keep hitting the server (cells then stay "…").
+                async pollMeta() {
+                    try {
+                        const response = await fetch('/api/bos/dataset-meta');
+                        if (!response.ok) {
+                            throw new Error(`dataset meta ${response.status}`);
+                        }
+                        const payload = await response.json();
+                        this.meta = payload.items || {};
+                        this.metaPending = payload.pending > 0;
+                        this.metaFailures = 0;
+                    } catch (err) {
+                        console.warn('dataset meta poll failed', err);
+                        this.metaFailures += 1;
+                        if (this.metaFailures >= 3) {
+                            this.metaPending = false;
+                        }
+                    }
+                    if (this.metaPending) {
+                        setTimeout(() => this.pollMeta(), 1500);
+                    }
+                },
+                durationText(uri) {
+                    const item = this.meta[uri];
+                    if (!item) return '…';
+                    if (item.error) return '?';
+                    return `${(item.duration_s / 3600).toFixed(2)} h`;
+                },
+                episodesText(uri) {
+                    const item = this.meta[uri];
+                    return item && !item.error ? `${item.episode_count} ep` : '';
+                },
+                isCollapsed(day) {
+                    return Boolean(this.collapsed[day]);
+                },
+                toggleDay(day) {
+                    this.collapsed[day] = !this.collapsed[day];
+                    this.saveCollapsed();
+                },
+                setAllCollapsed(value) {
+                    for (const day of this.days) {
+                        this.collapsed[day] = value;
+                    }
+                    this.saveCollapsed();
+                },
+                saveCollapsed() {
+                    try {
+                        const days = Object.keys(this.collapsed).filter((day) => this.collapsed[day]);
+                        localStorage.setItem('scribe.landing.collapsed', JSON.stringify(days));
+                    } catch (err) {
+                        // Not remembered across reloads; collapsing still works.
                     }
                 },
                 toggleOrder() {

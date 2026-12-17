@@ -39,6 +39,9 @@ from scribe.video_stream import video_mode, streamer_for
 from scribe.bos_discovery import (
     DEFAULT_CACHE_TTL_S,
     invalidate_cache as bos_discovery_invalidate_cache,
+    request_dataset_meta,
+    dataset_meta_snapshot,
+    invalidate_dataset_meta,
     list_bos_datasets_cached,
 )
 from scribe.lance_backend import LanceDataset
@@ -217,6 +220,12 @@ def _build_annotation_response_context(
 # ---------------------------------------------------------------------------
 # Route-level helpers (extracted from run_server closure)
 # ---------------------------------------------------------------------------
+
+
+def _collection_day(name: str) -> str:
+    """Collection date of a dataset (names start with YYYYMMDD), or "" when it has none."""
+    head = name[:8]
+    return head if head.isdigit() and len(name) > 8 and not name[8].isdigit() else ""
 
 
 def _resolve_dataset(ns: str, name: str, registry: DatasetRegistry):
@@ -424,6 +433,8 @@ def run_server(
                     "landing.html",
                     bos_prefix=bos_prefix,
                     discovered=[],
+                    days=[],
+                    dataset_meta={},
                     pinned=[],
                     error=str(exc),
                     cache_ttl_s=cache_ttl_s,
@@ -434,8 +445,11 @@ def run_server(
             # same `(ns, name)`.
             view_rows = []
             for entry, remote in zip(discovered, registered, strict=True):
+                day = _collection_day(entry.name)
                 view_rows.append(
                     {
+                        "day": day,
+                        "day_label": f"{day[:4]}-{day[4:6]}-{day[6:]}" if day else "No date",
                         "display_name": entry.name,
                         "ns": remote.ns,
                         "name": remote.name,
@@ -448,6 +462,17 @@ def run_server(
                             dataset_name=remote.name,
                         ),
                     }
+                )
+            # Episode count + recorded time need one Lance open per dataset: read
+            # them in the background and let the page poll for them.
+            merged_uris = [row["uri"] for row in view_rows if row["form"] == "merged"]
+            request_dataset_meta(merged_uris)
+            dataset_meta, _pending = dataset_meta_snapshot(merged_uris)
+            # Days in server (ascending) order; rows keep their name order inside a day.
+            days: dict[str, dict] = {}
+            for row in view_rows:
+                days.setdefault(row["day"], {"day": row["day"], "label": row["day_label"], "rows": []})["rows"].append(
+                    row
                 )
             pinned_rows = [
                 {
@@ -467,6 +492,8 @@ def run_server(
                 "landing.html",
                 bos_prefix=bos_prefix,
                 discovered=view_rows,
+                days=sorted(days.values(), key=lambda d: d["day"]),
+                dataset_meta=dataset_meta,
                 pinned=pinned_rows,
                 error=None,
                 cache_ttl_s=cache_ttl_s,
@@ -504,7 +531,18 @@ def run_server(
         if not landing_mode:
             return jsonify({"error": "BOS landing not configured"}), 400
         bos_discovery_invalidate_cache(bos_prefix)
+        invalidate_dataset_meta()
         return jsonify({"ok": True})
+
+    @app.route("/api/bos/dataset-meta", methods=["GET"])
+    def bos_dataset_meta():
+        """Meta read so far for the listed merged datasets; the landing page polls this."""
+        if not landing_mode:
+            return jsonify({"error": "BOS landing not configured"}), 400
+        uris = [entry.uri for entry in list_bos_datasets_cached(bos_prefix) if entry.form == "merged"]
+        request_dataset_meta(uris)
+        items, pending = dataset_meta_snapshot(uris)
+        return jsonify({"items": items, "pending": pending})
 
     @app.route("/<string:dataset_namespace>/<string:dataset_name>/api/sync-now", methods=["POST"])
     def sync_dataset_now(dataset_namespace, dataset_name):
